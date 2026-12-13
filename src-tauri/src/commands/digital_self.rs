@@ -1,5 +1,6 @@
 use crate::managers::digital_self::{
-    DigitalSelfManager, DigitalSelfOverview, SynthesisRunResult, VoiceLogsPage,
+    BackfillResult, DigitalSelfManager, DigitalSelfOverview, ScoredMemory, SynthesisRunResult,
+    VoiceLogsPage,
 };
 use crate::settings::{get_settings, write_settings};
 use std::sync::Arc;
@@ -124,9 +125,20 @@ pub async fn update_digital_self_auto_capture(app: AppHandle, enabled: bool) -> 
 #[specta::specta]
 pub async fn update_digital_self_custom_dir(
     app: AppHandle,
+    digital_self: State<'_, Arc<DigitalSelfManager>>,
     dir: Option<String>,
 ) -> Result<(), String> {
     let cleaned = dir.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let old_dir = digital_self.resolve_export_dir();
+    let new_dir = cleaned
+        .as_ref()
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| digital_self.default_export_dir().to_path_buf());
+
+    digital_self
+        .switch_export_directory(&old_dir, &new_dir)
+        .map_err(|e| format!("Failed to switch Digital Self directory: {}", e))?;
+
     let mut settings = get_settings(&app);
     settings.digital_self_custom_dir = cleaned.clone();
     write_settings(&app, settings);
@@ -135,6 +147,25 @@ pub async fn update_digital_self_custom_dir(
         serde_json::json!({
             "setting": "digital_self_custom_dir",
             "value": cleaned
+        }),
+    );
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn update_digital_self_auto_synthesize_every(
+    app: AppHandle,
+    every: u32,
+) -> Result<(), String> {
+    let mut settings = get_settings(&app);
+    settings.digital_self_auto_synthesize_every = every;
+    write_settings(&app, settings);
+    let _ = app.emit(
+        "settings-changed",
+        serde_json::json!({
+            "setting": "digital_self_auto_synthesize_every",
+            "value": every
         }),
     );
     Ok(())
@@ -157,4 +188,131 @@ pub async fn update_digital_self_synthesis_prompt(
         }),
     );
     Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn update_digital_self_auto_extract(app: AppHandle, enabled: bool) -> Result<(), String> {
+    let mut settings = get_settings(&app);
+    settings.digital_self_auto_extract = enabled;
+    write_settings(&app, settings);
+    let _ = app.emit(
+        "settings-changed",
+        serde_json::json!({
+            "setting": "digital_self_auto_extract",
+            "value": enabled
+        }),
+    );
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn update_digital_self_short_term_model(
+    app: AppHandle,
+    model: String,
+) -> Result<(), String> {
+    let trimmed = model.trim().to_string();
+    let mut settings = get_settings(&app);
+    settings.digital_self_short_term_model = trimmed.clone();
+    write_settings(&app, settings);
+    let _ = app.emit(
+        "settings-changed",
+        serde_json::json!({
+            "setting": "digital_self_short_term_model",
+            "value": trimmed
+        }),
+    );
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn update_digital_self_embedding_model(
+    app: AppHandle,
+    model: String,
+) -> Result<(), String> {
+    let trimmed = model.trim().to_string();
+    let mut settings = get_settings(&app);
+    settings.digital_self_embedding_model = trimmed.clone();
+    write_settings(&app, settings);
+    let _ = app.emit(
+        "settings-changed",
+        serde_json::json!({
+            "setting": "digital_self_embedding_model",
+            "value": trimmed
+        }),
+    );
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn update_digital_self_consolidation_model(
+    app: AppHandle,
+    model: String,
+) -> Result<(), String> {
+    let trimmed = model.trim().to_string();
+    let mut settings = get_settings(&app);
+    settings.digital_self_consolidation_model = trimmed.clone();
+    write_settings(&app, settings);
+    let _ = app.emit(
+        "settings-changed",
+        serde_json::json!({
+            "setting": "digital_self_consolidation_model",
+            "value": trimmed
+        }),
+    );
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn update_digital_self_ranking_weights(
+    app: AppHandle,
+    w_vector: f64,
+    w_recency: f64,
+    w_importance: f64,
+) -> Result<(), String> {
+    let w_v = w_vector.clamp(0.0, 2.0);
+    let w_r = w_recency.clamp(0.0, 2.0);
+    let w_i = w_importance.clamp(0.0, 2.0);
+    let mut settings = get_settings(&app);
+    settings.digital_self_rank_w_vector = w_v;
+    settings.digital_self_rank_w_recency = w_r;
+    settings.digital_self_rank_w_importance = w_i;
+    write_settings(&app, settings);
+    let _ = app.emit(
+        "settings-changed",
+        serde_json::json!({
+            "setting": "digital_self_ranking_weights",
+            "value": { "w_vector": w_v, "w_recency": w_r, "w_importance": w_i }
+        }),
+    );
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn backfill_digital_self_memories(
+    digital_self: State<'_, Arc<DigitalSelfManager>>,
+    limit: Option<u32>,
+) -> Result<BackfillResult, String> {
+    digital_self
+        .backfill_missing_memories(limit.unwrap_or(50) as usize)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn search_digital_self_memories(
+    digital_self: State<'_, Arc<DigitalSelfManager>>,
+    query: String,
+    limit: Option<u32>,
+) -> Result<Vec<ScoredMemory>, String> {
+    digital_self
+        .search_memories(&query, limit.unwrap_or(15) as usize)
+        .await
+        .map_err(|e| e.to_string())
 }

@@ -871,6 +871,27 @@ impl ShortcutAction for TranscribeAction {
                             let language_code = language.as_ref().and_then(|l| l.language.clone());
                             let should_capture_digital_self =
                                 capture_only || get_settings(&ah).digital_self_auto_capture;
+                            let raw_for_digital_self = transcription.clone();
+
+                            // Save to history first if WAV was saved so we can link its ID
+                            let history_entry_id = if wav_saved {
+                                match hm.save_entry(
+                                    file_name,
+                                    transcription,
+                                    post_process,
+                                    processed.post_processed_text.clone(),
+                                    processed.post_process_prompt.clone(),
+                                    language,
+                                ) {
+                                    Ok(entry) => Some(entry.id),
+                                    Err(err) => {
+                                        error!("Failed to save history entry: {}", err);
+                                        None
+                                    }
+                                }
+                            } else {
+                                None
+                            };
 
                             if should_capture_digital_self {
                                 let mode = if capture_only {
@@ -880,29 +901,53 @@ impl ShortcutAction for TranscribeAction {
                                 } else {
                                     VoiceCaptureMode::Dictation
                                 };
-                                if let Err(err) = dsm.record_voice_log(
+                                match dsm.record_voice_log(
                                     mode,
-                                    transcription.clone(),
+                                    raw_for_digital_self,
                                     processed.post_processed_text.clone(),
                                     language_code,
                                     active_app.clone(),
                                     audio_duration_ms,
+                                    history_entry_id,
                                 ) {
-                                    error!("Failed to record Digital Self voice log: {}", err);
-                                }
-                            }
+                                    Ok(Some(entry)) => {
+                                        let cfg = get_settings(&ah);
+                                        let auto_every = cfg.digital_self_auto_synthesize_every;
+                                        let auto_extract = cfg.digital_self_auto_extract;
+                                        let will_auto_synthesize = auto_every > 0
+                                            && dsm.pending_count().unwrap_or(0)
+                                                >= auto_every as i64;
 
-                            // Save to history if WAV was saved
-                            if wav_saved {
-                                if let Err(err) = hm.save_entry(
-                                    file_name,
-                                    transcription,
-                                    post_process,
-                                    processed.post_processed_text.clone(),
-                                    processed.post_process_prompt.clone(),
-                                    language,
-                                ) {
-                                    error!("Failed to save history entry: {}", err);
+                                        if will_auto_synthesize {
+                                            let dsm_bg = Arc::clone(&dsm);
+                                            tauri::async_runtime::spawn(async move {
+                                                if let Err(e) =
+                                                    dsm_bg.synthesize_pending_logs().await
+                                                {
+                                                    debug!(
+                                                        "Background Digital Self auto-synthesis skipped: {}",
+                                                        e
+                                                    );
+                                                }
+                                            });
+                                        } else if auto_extract {
+                                            let dsm_bg = Arc::clone(&dsm);
+                                            tauri::async_runtime::spawn(async move {
+                                                if let Err(e) =
+                                                    dsm_bg.enrich_voice_log(&entry).await
+                                                {
+                                                    debug!(
+                                                        "Background short-term memory extraction skipped: {}",
+                                                        e
+                                                    );
+                                                }
+                                            });
+                                        }
+                                    }
+                                    Ok(None) => {}
+                                    Err(err) => {
+                                        error!("Failed to record Digital Self voice log: {}", err);
+                                    }
                                 }
                             }
 

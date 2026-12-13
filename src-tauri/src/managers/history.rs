@@ -433,23 +433,53 @@ impl HistoryManager {
     }
 
     pub fn cleanup_old_entries(&self) -> Result<()> {
-        let retention_period = crate::settings::get_recording_retention_period(&self.app_handle);
+        // Pending history is unlimited until synthesized into Digital Self.
+        Ok(())
+    }
 
-        match retention_period {
-            crate::settings::RecordingRetentionPeriod::Never => {
-                // Don't delete anything
-                Ok(())
-            }
-            crate::settings::RecordingRetentionPeriod::PreserveLimit => {
-                // Use the old count-based logic with history_limit
-                let limit = crate::settings::get_history_limit(&self.app_handle);
-                self.cleanup_by_count(limit)
-            }
-            _ => {
-                // Use time-based logic
-                self.cleanup_by_time(retention_period)
+    /// Delete unsaved dictation entries (and their WAV files) that have been
+    /// safely synthesized into Digital Self, emitting deletion events for the UI.
+    pub fn delete_synthesized_entries(
+        &self,
+        history_ids: &[i64],
+        legacy_max_timestamp: Option<i64>,
+    ) -> Result<usize> {
+        if history_ids.is_empty() && legacy_max_timestamp.is_none() {
+            return Ok(0);
+        }
+
+        let conn = self.get_connection()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, file_name, timestamp FROM transcription_history WHERE saved = 0 AND source_name IS NULL",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, i64>("id")?,
+                row.get::<_, String>("file_name")?,
+                row.get::<_, i64>("timestamp")?,
+            ))
+        })?;
+
+        let id_set: std::collections::HashSet<i64> = history_ids.iter().copied().collect();
+        let mut to_delete: Vec<(i64, String)> = Vec::new();
+        for row in rows {
+            let (id, file_name, ts) = row?;
+            let matches_id = id_set.contains(&id);
+            let matches_legacy = legacy_max_timestamp.is_some_and(|max_ts| ts <= max_ts);
+            if matches_id || matches_legacy {
+                to_delete.push((id, file_name));
             }
         }
+        drop(stmt);
+        drop(conn);
+
+        let deleted_count = self.delete_entries_and_files(&to_delete)?;
+        for (id, _) in &to_delete {
+            if let Err(e) = (HistoryUpdatePayload::Deleted { id: *id }).emit(&self.app_handle) {
+                error!("Failed to emit history-updated deleted event: {}", e);
+            }
+        }
+        Ok(deleted_count)
     }
 
     fn delete_entries_and_files(&self, entries: &[(i64, String)]) -> Result<usize> {
@@ -482,6 +512,7 @@ impl HistoryManager {
         Ok(deleted_count)
     }
 
+    #[allow(dead_code)]
     fn cleanup_by_count(&self, limit: usize) -> Result<()> {
         let conn = self.get_connection()?;
 
@@ -512,6 +543,7 @@ impl HistoryManager {
         Ok(())
     }
 
+    #[allow(dead_code)]
     fn cleanup_by_time(
         &self,
         retention_period: crate::settings::RecordingRetentionPeriod,

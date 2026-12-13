@@ -13,8 +13,8 @@ import { ClipboardHandlingSetting } from "../ClipboardHandling";
 import { AutoSubmit } from "../AutoSubmit";
 import { PostProcessingToggle } from "../PostProcessingToggle";
 import { AppendTrailingSpace } from "../AppendTrailingSpace";
-import { HistoryLimit } from "../HistoryLimit";
-import { RecordingRetentionPeriodSelector } from "../RecordingRetentionPeriod";
+import { SettingContainer } from "../../ui/SettingContainer";
+import Badge from "../../ui/Badge";
 import { ExperimentalToggle } from "../ExperimentalToggle";
 import { useSettings } from "../../../hooks/useSettings";
 import { KeyboardImplementationSelector } from "../debug/KeyboardImplementationSelector";
@@ -59,11 +59,16 @@ export const AdvancedSettings: React.FC = () => {
       </SettingsGroup>
 
       <SettingsGroup title={t("settings.advanced.groups.history")}>
-        <HistoryLimit descriptionMode="tooltip" grouped={true} />
-        <RecordingRetentionPeriodSelector
+        <SettingContainer
+          title={t("settings.advanced.historyRetentionInfo.title")}
+          description={t("settings.advanced.historyRetentionInfo.description")}
           descriptionMode="tooltip"
           grouped={true}
-        />
+        >
+          <Badge variant="secondary">
+            {t("settings.advanced.historyRetentionInfo.badge")}
+          </Badge>
+        </SettingContainer>
       </SettingsGroup>
 
       {experimentalEnabled && (

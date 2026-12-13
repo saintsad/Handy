@@ -694,12 +694,23 @@ pub async fn fetch_models(
     let mut models = Vec::new();
 
     // Handle OpenAI format: { data: [ { id: "..." }, ... ] }
+    let strip_models_prefix = base_url.contains("generativelanguage.googleapis.com");
     if let Some(data) = parsed.get("data").and_then(|d| d.as_array()) {
         for entry in data {
             if let Some(id) = entry.get("id").and_then(|i| i.as_str()) {
-                models.push(id.to_string());
+                let normalized = if strip_models_prefix {
+                    id.strip_prefix("models/").unwrap_or(id)
+                } else {
+                    id
+                };
+                models.push(normalized.to_string());
             } else if let Some(name) = entry.get("name").and_then(|n| n.as_str()) {
-                models.push(name.to_string());
+                let normalized = if strip_models_prefix {
+                    name.strip_prefix("models/").unwrap_or(name)
+                } else {
+                    name
+                };
+                models.push(normalized.to_string());
             }
         }
     }
@@ -713,6 +724,178 @@ pub async fn fetch_models(
     }
 
     Ok(models)
+}
+
+#[derive(Debug, Deserialize)]
+struct GeminiEmbedResponse {
+    embedding: GeminiEmbeddingValues,
+}
+
+#[derive(Debug, Deserialize)]
+struct GeminiEmbeddingValues {
+    values: Vec<f32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAiEmbeddingsResponse {
+    data: Vec<OpenAiEmbeddingData>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAiEmbeddingData {
+    embedding: Vec<f32>,
+}
+
+/// Generate a dense vector embedding for text using either Google Gemini's native
+/// `embedContent` endpoint or an OpenAI-compatible `/embeddings` endpoint.
+pub async fn create_embedding(
+    provider: &PostProcessProvider,
+    api_key: &str,
+    model: &str,
+    text: &str,
+    output_dimensionality: Option<u32>,
+) -> Result<Vec<f32>, String> {
+    let trimmed_text = text.trim();
+    if trimmed_text.is_empty() {
+        return Err("Cannot embed empty text.".to_string());
+    }
+    let clean_model = model.trim();
+    if clean_model.is_empty() {
+        return Err("No embedding model configured.".to_string());
+    }
+
+    let is_gemini = provider.id == "gemini"
+        || provider
+            .base_url
+            .to_lowercase()
+            .contains("generativelanguage.googleapis.com");
+
+    if is_gemini {
+        let model_id = clean_model.trim_start_matches("models/");
+        let url = format!(
+            "https://generativelanguage.googleapis.com/v1beta/models/{}:embedContent",
+            model_id
+        );
+        debug!(
+            "Sending Gemini embedContent request to: {}",
+            sanitized_url_for_log(&url)
+        );
+
+        let client = shared_client(&url)?;
+        let mut headers = HeaderMap::new();
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        if !api_key.is_empty() {
+            headers.insert(
+                "x-goog-api-key",
+                HeaderValue::from_str(api_key)
+                    .map_err(|e| format!("Invalid Gemini API key header value: {}", e))?,
+            );
+        }
+
+        let mut payload = serde_json::json!({
+            "model": format!("models/{}", model_id),
+            "content": {
+                "parts": [{ "text": trimmed_text }]
+            }
+        });
+        if let Some(dim) = output_dimensionality {
+            payload["outputDimensionality"] = serde_json::json!(dim);
+        }
+
+        let mut response = client
+            .post(&url)
+            .headers(headers.clone())
+            .json(&payload)
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await
+            .map_err(|e| report_reqwest_error("Gemini embedding request failed", &e))?;
+
+        if response.status().as_u16() == 400 && output_dimensionality.is_some() {
+            let err_text = response.text().await.unwrap_or_default();
+            info!(
+                "Gemini embedContent rejected outputDimensionality ({}); retrying with model default",
+                err_text
+            );
+            if let Some(obj) = payload.as_object_mut() {
+                obj.remove("outputDimensionality");
+            }
+            response = client
+                .post(&url)
+                .headers(headers)
+                .json(&payload)
+                .timeout(Duration::from_secs(20))
+                .send()
+                .await
+                .map_err(|e| report_reqwest_error("Gemini embedding retry failed", &e))?;
+        }
+
+        if !response.status().is_success() {
+            let status = response.status();
+            let error_text = response
+                .text()
+                .await
+                .unwrap_or_else(|e| report_reqwest_error("Failed to read embedding error", &e));
+            return Err(format!(
+                "Gemini embedding failed with status {}: {}",
+                status, error_text
+            ));
+        }
+
+        let parsed: GeminiEmbedResponse = response
+            .json()
+            .await
+            .map_err(|e| report_reqwest_error("Failed to parse Gemini embedding response", &e))?;
+        if parsed.embedding.values.is_empty() {
+            return Err("Gemini embedding returned an empty vector.".to_string());
+        }
+        return Ok(parsed.embedding.values);
+    }
+
+    let url = format!("{}/embeddings", provider.base_url.trim_end_matches('/'));
+    debug!(
+        "Sending OpenAI-compatible embedding request to: {}",
+        sanitized_url_for_log(&url)
+    );
+    let client = create_client(provider, api_key)?;
+    let payload = serde_json::json!({
+        "model": clean_model,
+        "input": trimmed_text,
+    });
+
+    let response = client
+        .post(&url)
+        .json(&payload)
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| report_reqwest_error("Embedding request failed", &e))?;
+
+    if !response.status().is_success() {
+        let status = response.status();
+        let error_text = response
+            .text()
+            .await
+            .unwrap_or_else(|e| report_reqwest_error("Failed to read embedding error", &e));
+        return Err(format!(
+            "Embedding request failed with status {}: {}",
+            status, error_text
+        ));
+    }
+
+    let parsed: OpenAiEmbeddingsResponse = response
+        .json()
+        .await
+        .map_err(|e| report_reqwest_error("Failed to parse embedding response", &e))?;
+    let first = parsed
+        .data
+        .into_iter()
+        .next()
+        .ok_or_else(|| "Embedding response contained no vectors.".to_string())?;
+    if first.embedding.is_empty() {
+        return Err("Embedding returned an empty vector.".to_string());
+    }
+    Ok(first.embedding)
 }
 
 #[cfg(test)]

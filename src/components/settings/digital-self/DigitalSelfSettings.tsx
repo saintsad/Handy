@@ -4,7 +4,10 @@ import Markdown from "react-markdown";
 import {
   Brain,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
+  Cpu,
   FolderOpen,
   MessageSquare,
   RotateCcw,
@@ -18,6 +21,7 @@ import {
   commands,
   events,
   type DigitalSelfOverview,
+  type MemoryTier,
   type VoiceLogEntry,
 } from "@/bindings";
 import { useSettings } from "@/hooks/useSettings";
@@ -30,14 +34,120 @@ import { SettingContainer } from "../../ui/SettingContainer";
 import { SettingsGroup } from "../../ui/SettingsGroup";
 import { Textarea } from "../../ui/Textarea";
 import { ToggleSwitch } from "../../ui/ToggleSwitch";
+import { PostProcessingSettingsApi } from "../PostProcessingSettingsApi";
 import { ShortcutInput } from "../ShortcutInput";
 import { copyToClipboard } from "../history/clipboard";
 
 const LOGS_PAGE_SIZE = 30;
+const AUTO_SYNTHESIZE_OPTIONS = [0, 5, 10, 20] as const;
+
+const SHORT_TERM_PRESETS = [
+  "gemini-3.5-flash-lite",
+  "gemini-4-hydrogen",
+  "gemini-3.8-flash",
+] as const;
+
+const EMBEDDING_PRESETS = [
+  "gemini-embedding-2",
+  "gemini-embedding-001",
+] as const;
+
+const CONSOLIDATION_PRESETS = [
+  "gemini-4-carbon",
+  "gemini-4-neon",
+  "gemini-3.8-flash",
+] as const;
+
+interface ModelRoleRowProps {
+  title: string;
+  description: string;
+  value: string;
+  presets: readonly string[];
+  placeholder: string;
+  disabled?: boolean;
+  onSave: (model: string) => void;
+}
+
+const ModelRoleRow: React.FC<ModelRoleRowProps> = ({
+  title,
+  description,
+  value,
+  presets,
+  placeholder,
+  disabled = false,
+  onSave,
+}) => {
+  const [draft, setDraft] = useState(value);
+
+  useEffect(() => {
+    setDraft(value);
+  }, [value]);
+
+  return (
+    <SettingContainer
+      title={title}
+      description={description}
+      descriptionMode="tooltip"
+      grouped={true}
+      layout="stacked"
+    >
+      <div className="space-y-2">
+        <div className="flex flex-wrap gap-1.5">
+          {presets.map((preset) => {
+            const selected = draft.trim() === preset;
+            return (
+              <Button
+                key={preset}
+                type="button"
+                variant={selected ? "primary-soft" : "secondary"}
+                size="sm"
+                disabled={disabled}
+                onClick={() => {
+                  setDraft(preset);
+                  onSave(preset);
+                }}
+              >
+                {preset}
+              </Button>
+            );
+          })}
+        </div>
+        <Input
+          value={draft}
+          disabled={disabled}
+          placeholder={placeholder}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={() => {
+            const cleaned = draft.trim();
+            if (cleaned && cleaned !== value) {
+              onSave(cleaned);
+            }
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              const cleaned = draft.trim();
+              if (cleaned) {
+                onSave(cleaned);
+              }
+            }
+          }}
+          className="w-full font-mono text-xs"
+        />
+      </div>
+    </SettingContainer>
+  );
+};
 
 export const DigitalSelfSettings: React.FC = () => {
   const { t, i18n } = useTranslation();
-  const { getSetting, updateSetting, isUpdating } = useSettings();
+  const {
+    settings,
+    getSetting,
+    updateSetting,
+    setPostProcessProvider,
+    isUpdating,
+  } = useSettings();
 
   const [overview, setOverview] = useState<DigitalSelfOverview | null>(null);
   const [logs, setLogs] = useState<VoiceLogEntry[]>([]);
@@ -45,12 +155,16 @@ export const DigitalSelfSettings: React.FC = () => {
   const [hasMoreLogs, setHasMoreLogs] = useState(false);
   const [loading, setLoading] = useState(true);
 
+  const [showLlmConfig, setShowLlmConfig] = useState(false);
+
   const [personaDraft, setPersonaDraft] = useState("");
   const [editingPersona, setEditingPersona] = useState(false);
   const [savingPersona, setSavingPersona] = useState(false);
   const [copiedPersona, setCopiedPersona] = useState(false);
+  const [copiedUniversal, setCopiedUniversal] = useState(false);
 
   const [synthesizing, setSynthesizing] = useState(false);
+  const [backfilling, setBackfilling] = useState(false);
   const [showPromptEditor, setShowPromptEditor] = useState(false);
   const [promptDraft, setPromptDraft] = useState("");
 
@@ -60,13 +174,48 @@ export const DigitalSelfSettings: React.FC = () => {
 
   const [searchQuery, setSearchQuery] = useState("");
   const [modeFilter, setModeFilter] = useState<string>("all");
-  const [onlyPending, setOnlyPending] = useState(false);
+  const [onlyPending, setOnlyPending] = useState(true);
   const [copiedLogId, setCopiedLogId] = useState<number | null>(null);
 
   const autoCapture = getSetting("digital_self_auto_capture") ?? true;
+  const autoExtract = getSetting("digital_self_auto_extract") ?? true;
+  const shortTermModel =
+    getSetting("digital_self_short_term_model") ?? "gemini-3.5-flash-lite";
+  const embeddingModel =
+    getSetting("digital_self_embedding_model") ?? "gemini-embedding-2";
+  const consolidationModel =
+    getSetting("digital_self_consolidation_model") ?? "gemini-4-carbon";
+  const rankWVector = getSetting("digital_self_rank_w_vector") ?? 0.5;
+  const rankWRecency = getSetting("digital_self_rank_w_recency") ?? 0.3;
+  const rankWImportance = getSetting("digital_self_rank_w_importance") ?? 0.2;
+
+  const [wVecDraft, setWVecDraft] = useState(rankWVector);
+  const [wRecDraft, setWRecDraft] = useState(rankWRecency);
+  const [wImpDraft, setWImpDraft] = useState(rankWImportance);
+
   const customDir = getSetting("digital_self_custom_dir") ?? null;
+  const autoSynthesizeEvery =
+    getSetting("digital_self_auto_synthesize_every") ?? 0;
   const synthesisPromptSetting =
     getSetting("digital_self_synthesis_prompt") ?? "";
+
+  useEffect(() => {
+    setWVecDraft(rankWVector);
+    setWRecDraft(rankWRecency);
+    setWImpDraft(rankWImportance);
+  }, [rankWVector, rankWRecency, rankWImportance]);
+
+  const activeProviderId = settings?.post_process_provider_id ?? "openai";
+  const activeProvider = settings?.post_process_providers?.find(
+    (p) => p.id === activeProviderId,
+  );
+  const activeModel = settings?.post_process_models?.[activeProviderId] ?? "";
+  const activeApiKey =
+    settings?.post_process_api_keys?.[activeProviderId] ?? "";
+  const needsApiKey =
+    activeProviderId !== "apple_intelligence" &&
+    activeProviderId !== "custom" &&
+    !activeApiKey.trim();
 
   useEffect(() => {
     setPromptDraft(synthesisPromptSetting);
@@ -175,6 +324,17 @@ export const DigitalSelfSettings: React.FC = () => {
     }
   };
 
+  const handleCopyUniversalContext = async () => {
+    const text =
+      overview?.universal_ai_context ||
+      overview?.persona_markdown ||
+      personaDraft;
+    if (await copyToClipboard(text)) {
+      setCopiedUniversal(true);
+      setTimeout(() => setCopiedUniversal(false), 1800);
+    }
+  };
+
   const handlePickDirectory = async () => {
     try {
       const selected = await open({
@@ -183,7 +343,7 @@ export const DigitalSelfSettings: React.FC = () => {
       });
       if (typeof selected === "string" && selected.trim()) {
         await updateSetting("digital_self_custom_dir", selected);
-        await loadOverview();
+        await Promise.all([loadOverview(), loadLogs(true, 0)]);
       }
     } catch (e) {
       notify({ title: String(e) });
@@ -192,13 +352,18 @@ export const DigitalSelfSettings: React.FC = () => {
 
   const handleResetDirectory = async () => {
     await updateSetting("digital_self_custom_dir", null);
-    await loadOverview();
+    await Promise.all([loadOverview(), loadLogs(true, 0)]);
   };
 
   const handleSavePrompt = async () => {
     await updateSetting("digital_self_synthesis_prompt", promptDraft);
     setShowPromptEditor(false);
     notify({ title: t("settings.digitalSelf.promptSaved") });
+  };
+
+  const handleUseGeminiQuick = async () => {
+    await setPostProcessProvider("gemini");
+    setShowLlmConfig(true);
   };
 
   const handleAsk = async (e: React.FormEvent) => {
@@ -232,6 +397,51 @@ export const DigitalSelfSettings: React.FC = () => {
     }
   };
 
+  const handleSaveWeights = async () => {
+    const res = await commands.updateDigitalSelfRankingWeights(
+      wVecDraft,
+      wRecDraft,
+      wImpDraft,
+    );
+    if (res.status === "ok") {
+      notify({ title: t("settings.digitalSelf.ranking.weightsSaved") });
+    } else {
+      notify({ title: res.error });
+    }
+  };
+
+  const handleBackfillMemories = async () => {
+    if (backfilling) return;
+    setBackfilling(true);
+    try {
+      const res = await commands.backfillDigitalSelfMemories(50);
+      if (res.status === "ok") {
+        notify({
+          title: t("settings.digitalSelf.memoryStats.backfillDone", {
+            processed: res.data.processed_count,
+            embedded: res.data.embedded_count,
+          }),
+        });
+        await Promise.all([loadOverview(), loadLogs(true, 0)]);
+      } else {
+        notify({ title: res.error });
+      }
+    } finally {
+      setBackfilling(false);
+    }
+  };
+
+  const tierLabel = (tier: MemoryTier) => {
+    switch (tier) {
+      case "core":
+        return t("settings.digitalSelf.memoryStats.tierCore");
+      case "volatile":
+        return t("settings.digitalSelf.memoryStats.tierVolatile");
+      default:
+        return t("settings.digitalSelf.memoryStats.tierStandard");
+    }
+  };
+
   const modeLabel = (mode: VoiceLogEntry["mode"]) => {
     switch (mode) {
       case "thought_capture":
@@ -243,9 +453,192 @@ export const DigitalSelfSettings: React.FC = () => {
     }
   };
 
+  const profile = overview?.standard_profile;
+  const hasStandardProfile =
+    Boolean(profile?.identity_summary?.trim()) ||
+    (profile?.interests?.length ?? 0) > 0 ||
+    (profile?.values?.length ?? 0) > 0 ||
+    (profile?.active_projects?.length ?? 0) > 0;
+
   return (
     <div className="max-w-3xl w-full mx-auto space-y-6 pb-8">
-      {/* Capture & Storage Settings */}
+      {/* AI / Gemini Connection */}
+      <SettingsGroup title={t("settings.digitalSelf.llmGroupTitle")}>
+        <SettingContainer
+          title={t("settings.digitalSelf.llmStatus.title")}
+          description={t("settings.digitalSelf.llmStatus.description")}
+          descriptionMode="tooltip"
+          grouped={true}
+          layout="stacked"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <Badge variant={needsApiKey ? "secondary" : "primary"}>
+                {activeProvider?.label || activeProviderId}
+              </Badge>
+              {activeModel && (
+                <span className="font-mono text-ink-2">{activeModel}</span>
+              )}
+              {needsApiKey && (
+                <span className="text-error">
+                  {t("settings.digitalSelf.llmStatus.missingKey")}
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {activeProviderId !== "gemini" && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => void handleUseGeminiQuick()}
+                >
+                  {t("settings.digitalSelf.llmStatus.switchToGemini")}
+                </Button>
+              )}
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setShowLlmConfig((v) => !v)}
+                className="flex items-center gap-1"
+              >
+                <span>{t("settings.digitalSelf.llmStatus.configure")}</span>
+                {showLlmConfig ? (
+                  <ChevronUp width={14} height={14} />
+                ) : (
+                  <ChevronDown width={14} height={14} />
+                )}
+              </Button>
+            </div>
+          </div>
+        </SettingContainer>
+        {showLlmConfig && <PostProcessingSettingsApi />}
+      </SettingsGroup>
+
+      {/* 3-Tier Gemini Memory Pipeline & Time-Decay Weights */}
+      <SettingsGroup title={t("settings.digitalSelf.pipelineGroupTitle")}>
+        <ToggleSwitch
+          checked={autoExtract}
+          onChange={(checked) =>
+            void updateSetting("digital_self_auto_extract", checked)
+          }
+          isUpdating={isUpdating("digital_self_auto_extract")}
+          label={t("settings.digitalSelf.autoExtract.title")}
+          description={t("settings.digitalSelf.autoExtract.description")}
+          descriptionMode="tooltip"
+          grouped={true}
+        />
+        <ModelRoleRow
+          title={t("settings.digitalSelf.models.shortTermTitle")}
+          description={t("settings.digitalSelf.models.shortTermDescription")}
+          value={shortTermModel}
+          presets={SHORT_TERM_PRESETS}
+          placeholder={t("settings.digitalSelf.models.customPlaceholder")}
+          disabled={isUpdating("digital_self_short_term_model")}
+          onSave={(model) =>
+            void updateSetting("digital_self_short_term_model", model)
+          }
+        />
+        <ModelRoleRow
+          title={t("settings.digitalSelf.models.embeddingTitle")}
+          description={t("settings.digitalSelf.models.embeddingDescription")}
+          value={embeddingModel}
+          presets={EMBEDDING_PRESETS}
+          placeholder={t("settings.digitalSelf.models.customPlaceholder")}
+          disabled={isUpdating("digital_self_embedding_model")}
+          onSave={(model) =>
+            void updateSetting("digital_self_embedding_model", model)
+          }
+        />
+        <ModelRoleRow
+          title={t("settings.digitalSelf.models.consolidationTitle")}
+          description={t(
+            "settings.digitalSelf.models.consolidationDescription",
+          )}
+          value={consolidationModel}
+          presets={CONSOLIDATION_PRESETS}
+          placeholder={t("settings.digitalSelf.models.customPlaceholder")}
+          disabled={isUpdating("digital_self_consolidation_model")}
+          onSave={(model) =>
+            void updateSetting("digital_self_consolidation_model", model)
+          }
+        />
+        <SettingContainer
+          title={t("settings.digitalSelf.ranking.title")}
+          description={t("settings.digitalSelf.ranking.description")}
+          descriptionMode="tooltip"
+          grouped={true}
+          layout="stacked"
+        >
+          <div className="space-y-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <label className="rounded-lg border border-line bg-wash px-3 py-2 text-xs space-y-1">
+                <div className="flex justify-between text-ink-3">
+                  <span>{t("settings.digitalSelf.ranking.vectorWeight")}</span>
+                  <span className="font-mono text-text">
+                    {wVecDraft.toFixed(2)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={wVecDraft}
+                  onChange={(e) => setWVecDraft(Number(e.target.value))}
+                  className="w-full accent-logo-primary"
+                />
+              </label>
+              <label className="rounded-lg border border-line bg-wash px-3 py-2 text-xs space-y-1">
+                <div className="flex justify-between text-ink-3">
+                  <span>{t("settings.digitalSelf.ranking.recencyWeight")}</span>
+                  <span className="font-mono text-text">
+                    {wRecDraft.toFixed(2)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={wRecDraft}
+                  onChange={(e) => setWRecDraft(Number(e.target.value))}
+                  className="w-full accent-logo-primary"
+                />
+              </label>
+              <label className="rounded-lg border border-line bg-wash px-3 py-2 text-xs space-y-1">
+                <div className="flex justify-between text-ink-3">
+                  <span>
+                    {t("settings.digitalSelf.ranking.importanceWeight")}
+                  </span>
+                  <span className="font-mono text-text">
+                    {wImpDraft.toFixed(2)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={wImpDraft}
+                  onChange={(e) => setWImpDraft(Number(e.target.value))}
+                  className="w-full accent-logo-primary"
+                />
+              </label>
+            </div>
+            <div className="flex justify-end">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => void handleSaveWeights()}
+              >
+                {t("settings.digitalSelf.ranking.saveWeights")}
+              </Button>
+            </div>
+          </div>
+        </SettingContainer>
+      </SettingsGroup>
+
+      {/* Capture & Portable Storage Settings */}
       <SettingsGroup title={t("settings.digitalSelf.captureGroupTitle")}>
         <ShortcutInput
           shortcutId="capture_thought"
@@ -263,6 +656,32 @@ export const DigitalSelfSettings: React.FC = () => {
           descriptionMode="tooltip"
           grouped={true}
         />
+        <SettingContainer
+          title={t("settings.digitalSelf.autoSynthesize.title")}
+          description={t("settings.digitalSelf.autoSynthesize.description")}
+          descriptionMode="tooltip"
+          grouped={true}
+        >
+          <select
+            value={autoSynthesizeEvery}
+            disabled={isUpdating("digital_self_auto_synthesize_every")}
+            onChange={(e) =>
+              void updateSetting(
+                "digital_self_auto_synthesize_every",
+                Number(e.target.value),
+              )
+            }
+            className="px-2.5 py-1.5 text-xs font-medium bg-wash border border-line-strong rounded-md"
+          >
+            {AUTO_SYNTHESIZE_OPTIONS.map((count) => (
+              <option key={count} value={count}>
+                {count === 0
+                  ? t("settings.digitalSelf.autoSynthesize.off")
+                  : t("settings.digitalSelf.autoSynthesize.everyN", { count })}
+              </option>
+            ))}
+          </select>
+        </SettingContainer>
         <SettingContainer
           title={t("settings.digitalSelf.storageDir.title")}
           description={t("settings.digitalSelf.storageDir.description")}
@@ -307,7 +726,7 @@ export const DigitalSelfSettings: React.FC = () => {
         </SettingContainer>
       </SettingsGroup>
 
-      {/* Digital Self Overview & Synthesis */}
+      {/* Digital Self Overview, Standard Schema & Synthesis */}
       <SettingsGroup title={t("settings.digitalSelf.profileGroupTitle")}>
         <div className="px-4 py-3 space-y-4">
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -345,6 +764,65 @@ export const DigitalSelfSettings: React.FC = () => {
             </div>
           </div>
 
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div className="rounded-lg border border-line bg-wash px-3 py-2">
+              <div className="text-xs text-ink-3">
+                {t("settings.digitalSelf.memoryStats.coreMemories")}
+              </div>
+              <div className="text-sm font-semibold">
+                {overview?.memory_stats?.core_count ?? 0}
+              </div>
+            </div>
+            <div className="rounded-lg border border-line bg-wash px-3 py-2">
+              <div className="text-xs text-ink-3">
+                {t("settings.digitalSelf.memoryStats.standardMemories")}
+              </div>
+              <div className="text-sm font-semibold">
+                {overview?.memory_stats?.standard_count ?? 0}
+              </div>
+            </div>
+            <div className="rounded-lg border border-line bg-wash px-3 py-2">
+              <div className="text-xs text-ink-3">
+                {t("settings.digitalSelf.memoryStats.volatileMemories")}
+              </div>
+              <div className="text-sm font-semibold">
+                {overview?.memory_stats?.volatile_count ?? 0}
+              </div>
+            </div>
+            <div className="rounded-lg border border-line bg-wash px-3 py-2">
+              <div className="text-xs text-ink-3">
+                {t("settings.digitalSelf.memoryStats.embeddedCount")}
+              </div>
+              <div className="text-sm font-semibold">
+                {overview?.memory_stats?.embedded_fragments ?? 0}
+              </div>
+            </div>
+          </div>
+
+          {(overview?.total_logs ?? 0) >
+            (overview?.memory_stats?.embedded_fragments ?? 0) && (
+            <div className="flex justify-end">
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={backfilling}
+                onClick={() => void handleBackfillMemories()}
+                className="flex items-center gap-1.5"
+              >
+                <Cpu width={14} height={14} />
+                <span>
+                  {backfilling
+                    ? t("settings.digitalSelf.memoryStats.backfilling")
+                    : t("settings.digitalSelf.memoryStats.backfillButton", {
+                        count:
+                          (overview?.total_logs ?? 0) -
+                          (overview?.memory_stats?.embedded_fragments ?? 0),
+                      })}
+                </span>
+              </Button>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <Button
@@ -366,6 +844,24 @@ export const DigitalSelfSettings: React.FC = () => {
 
               <Button
                 variant="secondary"
+                size="sm"
+                onClick={() => void handleCopyUniversalContext()}
+                className="flex items-center gap-1.5"
+              >
+                {copiedUniversal ? (
+                  <Check width={14} height={14} />
+                ) : (
+                  <Copy width={14} height={14} />
+                )}
+                <span>
+                  {copiedUniversal
+                    ? t("settings.digitalSelf.copied")
+                    : t("settings.digitalSelf.copyUniversalContext")}
+                </span>
+              </Button>
+
+              <Button
+                variant="ghost"
                 size="sm"
                 onClick={() => void handleCopyPersona()}
                 className="flex items-center gap-1.5"
@@ -402,6 +898,66 @@ export const DigitalSelfSettings: React.FC = () => {
               </Button>
             </div>
           </div>
+
+          {hasStandardProfile && profile && (
+            <div className="rounded-lg border border-line bg-wash p-3 space-y-2.5 text-xs">
+              {profile.identity_summary && (
+                <p className="text-sm text-text leading-relaxed">
+                  {profile.identity_summary}
+                </p>
+              )}
+              {(profile.interests?.length ?? 0) > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-medium text-ink-3">
+                    {t("settings.digitalSelf.standardLabels.interests")}
+                  </span>
+                  {profile.interests?.map((item, idx) => (
+                    <Badge key={`int-${idx}`} variant="secondary">
+                      {item}
+                    </Badge>
+                  ))}
+                </div>
+              )}
+              {(profile.tastes_and_preferences?.length ?? 0) > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-medium text-ink-3">
+                    {t("settings.digitalSelf.standardLabels.tastes")}
+                  </span>
+                  {profile.tastes_and_preferences?.map((item, idx) => (
+                    <Badge key={`taste-${idx}`} variant="secondary">
+                      {item}
+                    </Badge>
+                  ))}
+                </div>
+              )}
+              {(profile.active_projects?.length ?? 0) > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-medium text-ink-3">
+                    {t("settings.digitalSelf.standardLabels.projects")}
+                  </span>
+                  {profile.active_projects?.map((item, idx) => (
+                    <Badge key={`proj-${idx}`} variant="primary">
+                      {item}
+                    </Badge>
+                  ))}
+                </div>
+              )}
+              {(overview?.core_memories?.length ?? 0) > 0 && (
+                <div className="pt-1 border-t border-line space-y-1">
+                  <div className="font-medium text-ink-3">
+                    {t("settings.digitalSelf.memoryStats.corePanelTitle")}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {overview?.core_memories?.map((mem) => (
+                      <Badge key={`core-${mem.id}`} variant="primary">
+                        {mem.summary}
+                      </Badge>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           {showPromptEditor && (
             <div className="space-y-2 rounded-lg border border-line bg-wash p-3">
@@ -612,6 +1168,32 @@ export const DigitalSelfSettings: React.FC = () => {
                       <Badge variant="primary">
                         {t("settings.digitalSelf.synthesizedBadge")}
                       </Badge>
+                    )}
+                    {entry.memory && (
+                      <>
+                        <Badge
+                          variant={
+                            entry.memory.memory_tier === "core"
+                              ? "primary"
+                              : "secondary"
+                          }
+                        >
+                          {tierLabel(entry.memory.memory_tier)}
+                        </Badge>
+                        <Badge variant="secondary">
+                          {t(
+                            "settings.digitalSelf.memoryStats.importanceBadge",
+                            { score: entry.memory.importance },
+                          )}
+                        </Badge>
+                        {entry.memory.has_embedding && (
+                          <Badge variant="secondary">
+                            {t(
+                              "settings.digitalSelf.memoryStats.vectorIndexed",
+                            )}
+                          </Badge>
+                        )}
+                      </>
                     )}
                   </div>
                   <div className="flex items-center gap-1">

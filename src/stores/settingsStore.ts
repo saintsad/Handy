@@ -223,6 +223,16 @@ const settingUpdaters: {
     commands.updateDigitalSelfCustomDir(value as string | null),
   digital_self_synthesis_prompt: (value) =>
     commands.updateDigitalSelfSynthesisPrompt(value as string),
+  digital_self_auto_synthesize_every: (value) =>
+    commands.updateDigitalSelfAutoSynthesizeEvery(value as number),
+  digital_self_auto_extract: (value) =>
+    commands.updateDigitalSelfAutoExtract(value as boolean),
+  digital_self_short_term_model: (value) =>
+    commands.updateDigitalSelfShortTermModel(value as string),
+  digital_self_embedding_model: (value) =>
+    commands.updateDigitalSelfEmbeddingModel(value as string),
+  digital_self_consolidation_model: (value) =>
+    commands.updateDigitalSelfConsolidationModel(value as string),
 };
 
 export const useSettingsStore = create<SettingsStore>()(

@@ -9,7 +9,7 @@ import {
   Sparkles,
   Cpu,
 } from "lucide-react";
-import HandyTextLogo from "./icons/HandyTextLogo";
+import VoiceSelfLogo from "./icons/VoiceSelfLogo";
 import HandyHand from "./icons/HandyHand";
 import { useSettings } from "../hooks/useSettings";
 import {
@@ -109,7 +109,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <div className="flex flex-col w-40 h-full border-e border-line items-center px-2">
-      <HandyTextLogo width={120} className="m-4" />
+      <VoiceSelfLogo className="my-3.5 px-1 w-full" />
       <div className="flex flex-col w-full items-center gap-1 pt-2 border-t border-line">
         {availableSections.map((section) => {
           const Icon = section.icon;

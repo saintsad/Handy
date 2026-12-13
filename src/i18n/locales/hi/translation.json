@@ -20,7 +20,9 @@
     "history": "इतिहास",
     "debug": "डिबग",
     "about": "के बारे में",
-    "digitalSelf": "Digital Self"
+    "digitalSelf": "Digital Self",
+    "brandTitle": "Voice History",
+    "brandSubtitle": "Digital Self"
   },
   "onboarding": {
     "customModelDescription": "आधिकारिक रूप से समर्थित नहीं",
@@ -632,6 +634,11 @@
           "traditionalTw": "पारंपरिक (ताइवान)",
           "traditionalHk": "पारंपरिक (हांगकांग)"
         }
+      },
+      "historyRetentionInfo": {
+        "title": "Pending History Retention",
+        "description": "Voice logs accumulate without limits until synthesized into your Digital Self. Once safely integrated, temporary inbox items are automatically cleared.",
+        "badge": "Unlimited until synced"
       }
     },
     "postProcessing": {
@@ -914,7 +921,7 @@
       },
       "storageDir": {
         "title": "Markdown & Archive Folder",
-        "description": "Daily Markdown logs (logs/YYYY-MM-DD.md), digests, and persona.md are stored here. You can point this to an Obsidian vault or custom folder.",
+        "description": "All data (.digital_self DB, digital-self.json, persona.md, topics/, logs/, digests/) lives here. Point to the same folder after reinstalling or on another Mac to reuse and continue accumulating.",
         "choose": "Choose Folder...",
         "reset": "Use Default",
         "open": "Open Folder"
@@ -964,6 +971,65 @@
       "filters": {
         "allModes": "All Modes",
         "pendingOnly": "Pending Only"
+      },
+      "llmGroupTitle": "AI Analysis Engine (Gemini / LLM)",
+      "llmStatus": {
+        "title": "Connected AI Model",
+        "description": "Used to synthesize your voice logs into your standard Digital Self profile and answer questions.",
+        "missingKey": "API key required",
+        "switchToGemini": "Use Google Gemini",
+        "configure": "Configure API / Model"
+      },
+      "autoSynthesize": {
+        "title": "Auto-Synthesize Frequency",
+        "description": "Automatically analyze and update your Digital Self whenever this many unsynthesized voice logs accumulate.",
+        "off": "Manual only",
+        "everyN": "Every {{count}} logs"
+      },
+      "copyUniversalContext": "Copy Universal AI Context",
+      "standardLabels": {
+        "interests": "Interests:",
+        "tastes": "Tastes:",
+        "projects": "Projects:"
+      },
+      "pipelineGroupTitle": "3-Tier Gemini Memory & Time-Decay Pipeline",
+      "autoExtract": {
+        "title": "Real-Time Short-Term Extraction & Embedding",
+        "description": "Immediately extract facts, emotion, keywords, importance (1-10), and vector embeddings after every voice capture."
+      },
+      "models": {
+        "shortTermTitle": "Short-Term Extraction Model",
+        "shortTermDescription": "Fast, low-cost model run per voice log to output JSON facts, emotion, keywords, importance, and tier (volatile / standard / core).",
+        "embeddingTitle": "Memory & Vector Embedding Model",
+        "embeddingDescription": "Vectorizes voice summaries and questions using Gemini embedContent (768-dim MRL) for semantic hybrid search.",
+        "consolidationTitle": "Consolidation & Self-Reflection Model",
+        "consolidationDescription": "High-reasoning 1M-context model that resolves contradictions, tracks evolving values/tone, and promotes core memories.",
+        "customPlaceholder": "Enter custom model ID"
+      },
+      "ranking": {
+        "title": "Hybrid Time-Decay Ranking Formula",
+        "description": "Final Score = (Vector Similarity x w1) + (Time-Decay x w2) + (Importance x w3). Volatile items decay faster; core items promote to System Prompt.",
+        "vectorWeight": "Vector Similarity (w1)",
+        "recencyWeight": "Time-Decay Recency (w2)",
+        "importanceWeight": "Importance 1-10 (w3)",
+        "saveWeights": "Save Weights",
+        "weightsSaved": "Hybrid ranking weights saved"
+      },
+      "memoryStats": {
+        "coreMemories": "Core (System)",
+        "standardMemories": "Standard",
+        "volatileMemories": "Volatile",
+        "embeddedCount": "Vectorized",
+        "backfillButton": "Extract & Embed Missing ({{count}})",
+        "backfilling": "Indexing memories...",
+        "backfillDone": "Indexed {{processed}} logs ({{embedded}} vectorized)",
+        "corePanelTitle": "Promoted Core Self Memories (System Prompt Tier)",
+        "hybridSearchLabel": "Time-Decay Hybrid Retrieval",
+        "tierCore": "Core",
+        "tierStandard": "Standard",
+        "tierVolatile": "Volatile",
+        "vectorIndexed": "Vector",
+        "importanceBadge": "Importance {{score}}/10"
       }
     }
   },

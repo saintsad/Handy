@@ -581,6 +581,30 @@ pub struct AppSettings {
     /// System/instruction prompt used when synthesizing voice logs into the Digital Self profile.
     #[serde(default = "default_digital_self_synthesis_prompt")]
     pub digital_self_synthesis_prompt: String,
+    /// Automatically synthesize pending logs when the count reaches this threshold (0 = manual only).
+    #[serde(default = "default_digital_self_auto_synthesize_every")]
+    pub digital_self_auto_synthesize_every: u32,
+    /// Automatically extract structured facts/importance/category and embed each captured voice log.
+    #[serde(default = "default_digital_self_auto_extract")]
+    pub digital_self_auto_extract: bool,
+    /// Fast model used for real-time short-term fact, emotion, keyword, and importance extraction.
+    #[serde(default = "default_digital_self_short_term_model")]
+    pub digital_self_short_term_model: String,
+    /// Embedding model used to vectorize memories and semantic queries.
+    #[serde(default = "default_digital_self_embedding_model")]
+    pub digital_self_embedding_model: String,
+    /// High-reasoning model used for periodic Digital Self consolidation and reflection Q&A.
+    #[serde(default = "default_digital_self_consolidation_model")]
+    pub digital_self_consolidation_model: String,
+    /// Hybrid retrieval weight w1: semantic vector similarity.
+    #[serde(default = "default_digital_self_rank_w_vector")]
+    pub digital_self_rank_w_vector: f64,
+    /// Hybrid retrieval weight w2: time-decay recency score.
+    #[serde(default = "default_digital_self_rank_w_recency")]
+    pub digital_self_rank_w_recency: f64,
+    /// Hybrid retrieval weight w3: normalized importance score (1..10).
+    #[serde(default = "default_digital_self_rank_w_importance")]
+    pub digital_self_rank_w_importance: f64,
 }
 
 fn default_model() -> String {
@@ -621,20 +645,66 @@ fn default_digital_self_auto_capture() -> bool {
     true
 }
 
+fn default_digital_self_auto_synthesize_every() -> u32 {
+    0
+}
+
+fn default_digital_self_auto_extract() -> bool {
+    true
+}
+
+fn default_digital_self_short_term_model() -> String {
+    "gemini-3.5-flash-lite".to_string()
+}
+
+fn default_digital_self_embedding_model() -> String {
+    "gemini-embedding-2".to_string()
+}
+
+fn default_digital_self_consolidation_model() -> String {
+    "gemini-4-carbon".to_string()
+}
+
+fn default_digital_self_rank_w_vector() -> f64 {
+    0.50
+}
+
+fn default_digital_self_rank_w_recency() -> f64 {
+    0.30
+}
+
+fn default_digital_self_rank_w_importance() -> f64 {
+    0.20
+}
+
 fn default_digital_self_synthesis_prompt() -> String {
-    "You are maintaining a living, evolving Digital Self profile for the user based on their spoken voice logs.\n\n\
+    "You are maintaining a standardized, portable Digital Self knowledge profile (digital-self/v1) for the user based on their spoken voice logs.\n\n\
      Review the existing Digital Self profile and the new chronological voice logs (each with timestamp, mode, and active app context).\n\
-     Produce two clearly separated Markdown sections:\n\n\
+     Produce a concise, structured response using these EXACT Markdown section headings:\n\n\
      ## 1. Digest\n\
      Summarize the new voice logs: key thoughts, decisions, recurring questions, emotional tone, active projects, and concrete action items.\n\n\
-     ## 2. Updated Digital Self\n\
-     Merge enduring insights from the new logs into the existing Digital Self profile (keep existing valid facts, refine evolving beliefs/priorities, remove nothing important). Organize cleanly into:\n\
-     - Core Identity & Values\n\
-     - Current Focus & Projects\n\
-     - Thinking Style & Communication Tone\n\
-     - Recurring Interests, Habits & Preferences\n\
-     - Open Questions & Goals\n\n\
-     Write in the primary language used by the user in their logs (Korean if logs are mostly Korean). Be concise, authentic, and grounded strictly in what the user actually said."
+     ## 2. Standard Digital Self JSON\n\
+     Output a single ```json code block matching this exact schema (preserve existing valid knowledge and merge new insights from the logs):\n\
+     {\n\
+       \"identity_summary\": \"2-4 sentences describing who the user is, their mindset, and current direction\",\n\
+       \"values\": [\"core value or decision principle\"],\n\
+       \"interests\": [\"topic, domain, or curiosity\"],\n\
+       \"tastes_and_preferences\": [\"style, tool, media, or lifestyle preference\"],\n\
+       \"active_projects\": [\"current project, goal, or initiative\"],\n\
+       \"communication_style\": [\"how the user thinks, speaks, and prefers explanations\"],\n\
+       \"goals_and_questions\": [\"open questions, recurring dilemmas, or medium/long-term goals\"],\n\
+       \"ai_collaboration_guidelines\": [\"concrete rules any AI assistant should follow when answering this user\"]\n\
+     }\n\n\
+     ## 3. Updated Digital Self\n\
+     Write the complete, updated human-readable Markdown profile merging new insights into these sections:\n\
+     - ## Identity & Core Context\n\
+     - ## Core Values & Decision Principles\n\
+     - ## Interests, Tastes & Curiosities\n\
+     - ## Active Projects & Work Context\n\
+     - ## Communication Style & Preferences\n\
+     - ## Goals & Open Questions\n\
+     - ## AI Collaboration Guidelines\n\n\
+     Write all values and prose in the primary language used by the user in their logs (Korean if logs are mostly Korean). Be authentic, non-repetitive, and strictly grounded in what the user actually said."
         .to_string()
 }
 
@@ -721,11 +791,11 @@ fn default_auto_submit() -> bool {
 }
 
 fn default_history_limit() -> usize {
-    5
+    0
 }
 
 fn default_recording_retention_period() -> RecordingRetentionPeriod {
-    RecordingRetentionPeriod::PreserveLimit
+    RecordingRetentionPeriod::Never
 }
 
 fn default_audio_feedback_volume() -> f32 {
@@ -764,6 +834,15 @@ fn default_post_process_providers() -> Vec<PostProcessProvider> {
             id: "openai".to_string(),
             label: "OpenAI".to_string(),
             base_url: "https://api.openai.com/v1".to_string(),
+            allow_base_url_edit: false,
+            models_endpoint: Some("/models".to_string()),
+            supports_structured_output: true,
+            api_format: PostProcessApiFormat::OpenAi,
+        },
+        PostProcessProvider {
+            id: "gemini".to_string(),
+            label: "Google Gemini".to_string(),
+            base_url: "https://generativelanguage.googleapis.com/v1beta/openai".to_string(),
             allow_base_url_edit: false,
             models_endpoint: Some("/models".to_string()),
             supports_structured_output: true,
@@ -869,6 +948,9 @@ fn default_post_process_api_keys() -> SecretMap {
 fn default_model_for_provider(provider_id: &str) -> String {
     if provider_id == APPLE_INTELLIGENCE_PROVIDER_ID {
         return APPLE_INTELLIGENCE_DEFAULT_MODEL_ID.to_string();
+    }
+    if provider_id == "gemini" {
+        return "gemini-3-flash-preview".to_string();
     }
     String::new()
 }
@@ -1129,6 +1211,14 @@ pub fn get_default_settings() -> AppSettings {
         digital_self_auto_capture: default_digital_self_auto_capture(),
         digital_self_custom_dir: None,
         digital_self_synthesis_prompt: default_digital_self_synthesis_prompt(),
+        digital_self_auto_synthesize_every: default_digital_self_auto_synthesize_every(),
+        digital_self_auto_extract: default_digital_self_auto_extract(),
+        digital_self_short_term_model: default_digital_self_short_term_model(),
+        digital_self_embedding_model: default_digital_self_embedding_model(),
+        digital_self_consolidation_model: default_digital_self_consolidation_model(),
+        digital_self_rank_w_vector: default_digital_self_rank_w_vector(),
+        digital_self_rank_w_recency: default_digital_self_rank_w_recency(),
+        digital_self_rank_w_importance: default_digital_self_rank_w_importance(),
     }
 }
 

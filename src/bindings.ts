@@ -1108,6 +1108,70 @@ async updateDigitalSelfSynthesisPrompt(prompt: string) : Promise<Result<null, st
     else return { status: "error", error: e  as any };
 }
 },
+async updateDigitalSelfAutoSynthesizeEvery(every: number) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("update_digital_self_auto_synthesize_every", { every }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async updateDigitalSelfAutoExtract(enabled: boolean) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("update_digital_self_auto_extract", { enabled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async updateDigitalSelfShortTermModel(model: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("update_digital_self_short_term_model", { model }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async updateDigitalSelfEmbeddingModel(model: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("update_digital_self_embedding_model", { model }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async updateDigitalSelfConsolidationModel(model: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("update_digital_self_consolidation_model", { model }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async updateDigitalSelfRankingWeights(wVector: number, wRecency: number, wImportance: number) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("update_digital_self_ranking_weights", { wVector, wRecency, wImportance }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async backfillDigitalSelfMemories(limit: number | null) : Promise<Result<BackfillResult, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("backfill_digital_self_memories", { limit }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async searchDigitalSelfMemories(query: string, limit: number | null) : Promise<Result<ScoredMemory[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("search_digital_self_memories", { query, limit }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 /**
  * Checks if the Mac is a laptop by detecting battery presence
  * 
@@ -1270,7 +1334,39 @@ digital_self_custom_dir?: string | null;
 /**
  * System/instruction prompt used when synthesizing voice logs into the Digital Self profile.
  */
-digital_self_synthesis_prompt?: string }
+digital_self_synthesis_prompt?: string; 
+/**
+ * Automatically synthesize pending logs when the count reaches this threshold (0 = manual only).
+ */
+digital_self_auto_synthesize_every?: number; 
+/**
+ * Automatically extract structured facts/importance/category and embed each captured voice log.
+ */
+digital_self_auto_extract?: boolean; 
+/**
+ * Fast model used for real-time short-term fact, emotion, keyword, and importance extraction.
+ */
+digital_self_short_term_model?: string; 
+/**
+ * Embedding model used to vectorize memories and semantic queries.
+ */
+digital_self_embedding_model?: string; 
+/**
+ * High-reasoning model used for periodic Digital Self consolidation and reflection Q&A.
+ */
+digital_self_consolidation_model?: string; 
+/**
+ * Hybrid retrieval weight w1: semantic vector similarity.
+ */
+digital_self_rank_w_vector?: number; 
+/**
+ * Hybrid retrieval weight w2: time-decay recency score.
+ */
+digital_self_rank_w_recency?: number; 
+/**
+ * Hybrid retrieval weight w3: normalized importance score (1..10).
+ */
+digital_self_rank_w_importance?: number }
 export type AudioDevice = { index: string; name: string; is_default: boolean }
 export type AutoSubmitKey = "enter" | "ctrl_enter" | "cmd_enter"
 export type AutoUnavailableReason = 
@@ -1287,6 +1383,7 @@ export type AutoUnavailableReason =
  */
 { kind: "no_match" }
 export type AvailableAccelerators = { transcribe: string[]; gpu_devices: GpuDeviceOption[] }
+export type BackfillResult = { processed_count: number; embedded_count: number; failed_count: number }
 export type BindingResponse = { success: boolean; binding: ShortcutBinding | null; error: string | null }
 /**
  * Script applied to Mandarin and Cantonese output. Traditional carries its region
@@ -1307,8 +1404,8 @@ export type ChineseScript =
 "traditional_hk"
 export type ClipboardHandling = "dont_modify" | "copy_to_clipboard"
 export type CustomSounds = { start: boolean; stop: boolean }
-export type DigitalSelfOverview = { total_logs: number; pending_logs: number; total_words: number; synthesis_count: number; last_synthesis_at: number | null; export_dir: string; persona_markdown: string; recent_syntheses: SynthesisEntry[] }
-export type DigitalSelfUpdatePayload = { action: "log_added"; entry: VoiceLogEntry } | { action: "log_deleted"; id: number } | { action: "synthesized"; synthesis_id: number } | { action: "persona_saved" }
+export type DigitalSelfOverview = { total_logs: number; pending_logs: number; total_words: number; synthesis_count: number; last_synthesis_at: number | null; export_dir: string; persona_markdown: string; standard_profile: StandardDigitalSelfProfile; universal_ai_context: string; recent_syntheses: SynthesisEntry[]; memory_stats: MemoryStatsSnapshot; core_memories: MemoryFragmentInfo[] }
+export type DigitalSelfUpdatePayload = { action: "log_added"; entry: VoiceLogEntry } | { action: "log_deleted"; id: number } | { action: "memory_enriched"; voice_log_id: number } | { action: "synthesized"; synthesis_id: number } | { action: "persona_saved" } | { action: "directory_changed"; export_dir: string }
 export type GpuDeviceOption = { id: string; name: string; total_vram_mb: number }
 export type HistoryEntry = { id: number; file_name: string; timestamp: number; saved: boolean; title: string; transcription_text: string; post_processed_text: string | null; post_process_prompt: string | null; post_process_requested: boolean; 
 /**
@@ -1404,6 +1501,9 @@ export type LanguageStatus =
  */
 { kind: "auto_unavailable"; language: string; reason: AutoUnavailableReason }
 export type LogLevel = "trace" | "debug" | "info" | "warn" | "error"
+export type MemoryFragmentInfo = { id: number; voice_log_id: number | null; created_at: number; last_accessed: number; importance: number; category: string; memory_tier: MemoryTier; decay_rate: number; summary: string; facts: string[]; emotion: string | null; preferences: string[]; keywords: string[]; embedding_model: string | null; has_embedding: boolean }
+export type MemoryStatsSnapshot = { total_fragments: number; embedded_fragments: number; core_count: number; standard_count: number; volatile_count: number }
+export type MemoryTier = "core" | "standard" | "volatile"
 export type ModelInfo = { id: string; name: string; description: string; filename: string; source: ModelSource; size_mb: number; is_downloaded: boolean; is_downloading: boolean; partial_size: number; accuracy_score: number; speed_score: number; supports_translation: boolean; is_recommended: boolean; supported_languages: string[]; supports_language_selection: boolean; is_custom: boolean; supports_streaming: boolean; supports_language_detection: boolean }
 export type ModelLoadStatus = { is_loaded: boolean; current_model: string | null }
 /**
@@ -1516,6 +1616,7 @@ export type RecordingStateEvent = { phase: RecordingPhase }
  * A retired ONNX model found on disk.
  */
 export type RetiredModel = { id: string; name: string; size_mb: number; replacement_repo: string }
+export type ScoredMemory = { fragment: MemoryFragmentInfo; final_score: number; vector_score: number; recency_score: number; importance_score: number }
 export type SecretMap = Partial<{ [key in string]: string }>
 export type SecureInputStatus = { 
 /**
@@ -1569,6 +1670,7 @@ export type ShortcutActivation =
 "hold_or_toggle"
 export type ShortcutBinding = { id: string; name: string; description: string; default_binding: string; current_binding: string }
 export type SoundTheme = "marimba" | "pop" | "custom"
+export type StandardDigitalSelfProfile = { identity_summary?: string; values?: string[]; interests?: string[]; tastes_and_preferences?: string[]; active_projects?: string[]; communication_style?: string[]; goals_and_questions?: string[]; ai_collaboration_guidelines?: string[]; core_memories?: string[] }
 /**
  * Phase of the streaming overlay card, emitted to drive its UI state.
  */
@@ -1602,7 +1704,7 @@ export type StreamTextEvent = { committed: string; tentative: string }
  */
 export type StreamWorkKind = "transcribing" | "polishing"
 export type SynthesisEntry = { id: number; created_at: number; local_date: string; log_count: number; provider_label: string; model_name: string; digest_markdown: string }
-export type SynthesisRunResult = { synthesis: SynthesisEntry; persona_markdown: string; remaining_pending: number }
+export type SynthesisRunResult = { synthesis: SynthesisEntry; persona_markdown: string; standard_profile: StandardDigitalSelfProfile; universal_ai_context: string; remaining_pending: number }
 /**
  * UI appearance mode. `System` follows the OS `prefers-color-scheme`; `Light`
  * and `Dark` force one of the two palettes Handy already ships.
@@ -1653,7 +1755,7 @@ export type TranscriptionOutcome =
 export type TypingTool = "auto" | "wtype" | "kwtype" | "dotool" | "ydotool" | "xdotool"
 export type VadBackend = "silero" | "earshot"
 export type VoiceCaptureMode = "dictation" | "post_process" | "thought_capture"
-export type VoiceLogEntry = { id: number; timestamp: number; local_date: string; local_time: string; mode: VoiceCaptureMode; raw_text: string; processed_text: string | null; language: string | null; active_app: string | null; audio_duration_ms: number; word_count: number; synthesized: boolean; synthesis_id: number | null }
+export type VoiceLogEntry = { id: number; timestamp: number; local_date: string; local_time: string; mode: VoiceCaptureMode; raw_text: string; processed_text: string | null; language: string | null; active_app: string | null; audio_duration_ms: number; word_count: number; synthesized: boolean; synthesis_id: number | null; memory: MemoryFragmentInfo | null }
 export type VoiceLogsPage = { entries: VoiceLogEntry[]; total_count: number; has_more: boolean }
 export type WindowsMicrophonePermissionStatus = { supported: boolean; overall_access: PermissionAccess; device_access: PermissionAccess; app_access: PermissionAccess; desktop_app_access: PermissionAccess }
 

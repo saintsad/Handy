@@ -53,9 +53,10 @@ const EMBEDDING_PRESETS = [
 ] as const;
 
 const CONSOLIDATION_PRESETS = [
+  "gemini-4-hydrogen",
+  "gemini-3.8-flash",
   "gemini-4-carbon",
   "gemini-4-neon",
-  "gemini-3.8-flash",
 ] as const;
 
 interface ModelRoleRowProps {

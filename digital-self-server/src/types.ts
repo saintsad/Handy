@@ -1,0 +1,153 @@
+export type VoiceCaptureMode = "dictation" | "post_process" | "thought_capture";
+export type PlatformKind = "android" | "ios" | "macos" | "windows" | "linux" | "web";
+export type MemoryTier = "core" | "standard" | "volatile";
+export type JarvisMode = "recall" | "care" | "copilot";
+export type LlmProviderKind = "none" | "ollama" | "openai" | "gemini";
+
+export interface VoiceLogInput {
+  event_uuid: string;
+  device_id: string;
+  device_name?: string | null;
+  platform: PlatformKind;
+  /** Unix epoch seconds. Defaults to server receive time if omitted. */
+  timestamp?: number;
+  mode?: VoiceCaptureMode;
+  raw_text: string;
+  processed_text?: string | null;
+  edited_text?: string | null;
+  language?: string | null;
+  active_app?: string | null;
+  audio_duration_ms?: number;
+}
+
+export interface VoiceLogRecord {
+  id: number;
+  event_uuid: string;
+  device_id: string;
+  device_name: string | null;
+  platform: PlatformKind;
+  timestamp: number;
+  local_date: string;
+  local_time: string;
+  mode: VoiceCaptureMode;
+  raw_text: string;
+  processed_text: string | null;
+  edited_text: string | null;
+  language: string | null;
+  active_app: string | null;
+  audio_duration_ms: number;
+  word_count: number;
+  synthesized: boolean;
+  synthesis_id: number | null;
+}
+
+export interface MemoryFragmentRecord {
+  id: number;
+  voice_log_id: number;
+  created_at: number;
+  last_accessed: number;
+  importance: number;
+  category: string;
+  memory_tier: MemoryTier;
+  decay_rate: number;
+  summary: string;
+  facts: string[];
+  emotion: string | null;
+  preferences: string[];
+  keywords: string[];
+  embedding_model: string | null;
+  has_embedding: boolean;
+}
+
+export interface ScoredMemory {
+  fragment: MemoryFragmentRecord;
+  final_score: number;
+  vector_score: number;
+  lexical_score: number;
+  recency_score: number;
+  importance_score: number;
+}
+
+export interface SynthesisRecord {
+  id: number;
+  created_at: number;
+  local_date: string;
+  log_count: number;
+  provider_label: string;
+  model_name: string;
+  digest_markdown: string;
+}
+
+export interface ChatMessageRecord {
+  id: number;
+  session_id: string;
+  role: "user" | "assistant";
+  mode: JarvisMode;
+  content: string;
+  created_at: number;
+}
+
+export interface BatchIngestResult {
+  received: number;
+  inserted: number;
+  duplicates: number;
+  skipped_empty: number;
+  inserted_uuids: string[];
+}
+
+export interface SynthesizeResult {
+  synthesized_logs: number;
+  extracted_fragments: number;
+  embedded_fragments: number;
+  remaining_pending: number;
+  synthesis: SynthesisRecord | null;
+  persona_markdown: string;
+}
+
+export interface AskResult {
+  question: string;
+  answer: string;
+  mode: JarvisMode;
+  provider: string;
+  model: string;
+  used_memories: Array<{
+    id: number;
+    summary: string;
+    category: string;
+    memory_tier: MemoryTier;
+    score: number;
+  }>;
+  used_logs_count: number;
+}
+
+export interface ChatResult extends AskResult {
+  session_id: string;
+  saved_to_memory: boolean;
+}
+
+export interface DigitalSelfSnapshot {
+  schema_version: string;
+  generated_at: string;
+  stats: {
+    total_logs: number;
+    pending_logs: number;
+    total_memories: number;
+    core_memories: number;
+    synthesis_count: number;
+  };
+  persona_markdown: string;
+  core_memories: MemoryFragmentRecord[];
+  recent_memories: MemoryFragmentRecord[];
+}
+
+export interface ServerConfig {
+  port: number;
+  host: string;
+  dataDir: string;
+  apiToken: string;
+  llmProvider: LlmProviderKind;
+  llmBaseUrl: string;
+  llmApiKey: string;
+  llmModel: string;
+  embeddingModel: string;
+}

@@ -1,0 +1,15 @@
+services:
+  digital-self:
+    build: .
+    container_name: digital-self-server
+    restart: unless-stopped
+    ports:
+      - "8790:8790"
+    env_file:
+      - .env
+    environment:
+      DATA_DIR: /data
+      HOST: 0.0.0.0
+      PORT: 8790
+    volumes:
+      - ./data:/data

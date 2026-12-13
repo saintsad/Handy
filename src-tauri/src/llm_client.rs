@@ -58,7 +58,7 @@ impl ReasoningParams {
 /// Pick the reasoning-disable request fields an endpoint understands.
 /// Unknown endpoints get the common OpenAI-style field; if they reject it,
 /// the request is retried without it (see `send_chat_completion_with_schema`).
-fn reasoning_disable_params(provider: &PostProcessProvider) -> ReasoningParams {
+fn reasoning_disable_params(provider: &PostProcessProvider, model: &str) -> ReasoningParams {
     let base_url = provider.base_url.to_lowercase();
     if base_url.contains("api.deepseek.com") {
         // DeepSeek rejects reasoning_effort "none" and uses its own field:
@@ -75,6 +75,18 @@ fn reasoning_disable_params(provider: &PostProcessProvider) -> ReasoningParams {
                 effort: Some("none".to_string()),
                 exclude: Some(true),
             }),
+            ..Default::default()
+        }
+    } else if provider.id == "gemini" || base_url.contains("generativelanguage.googleapis.com") {
+        // Gemini 3 models reject "none" with 400 and use "minimal" for lowest thinking;
+        // Gemini 2.5 models accept "none" to disable thinking entirely.
+        let effort = if model.to_lowercase().contains("gemini-3") {
+            "minimal"
+        } else {
+            "none"
+        };
+        ReasoningParams {
+            reasoning_effort: Some(effort.to_string()),
             ..Default::default()
         }
     } else {
@@ -484,7 +496,7 @@ pub async fn send_chat_completion_with_schema(
 
     let key = endpoint_key(provider, model);
     let reasoning = if disable_reasoning && !is_known_rejected(&key) {
-        reasoning_disable_params(provider)
+        reasoning_disable_params(provider, model)
     } else {
         ReasoningParams::default()
     };
@@ -1079,7 +1091,8 @@ mod tests {
 
     #[test]
     fn custom_provider_uses_top_level_reasoning_effort() {
-        let params = reasoning_disable_params(&provider("custom", "http://localhost:11434/v1"));
+        let params =
+            reasoning_disable_params(&provider("custom", "http://localhost:11434/v1"), "qwen3:8b");
         let json = request_json(params);
         assert_eq!(json["reasoning_effort"], "none");
         assert!(json.get("reasoning").is_none());
@@ -1088,8 +1101,10 @@ mod tests {
 
     #[test]
     fn openrouter_uses_nested_reasoning_object() {
-        let params =
-            reasoning_disable_params(&provider("openrouter", "https://openrouter.ai/api/v1"));
+        let params = reasoning_disable_params(
+            &provider("openrouter", "https://openrouter.ai/api/v1"),
+            "openai/gpt-4o-mini",
+        );
         let json = request_json(params);
         assert!(json.get("reasoning_effort").is_none());
         assert_eq!(json["reasoning"]["effort"], "none");
@@ -1099,11 +1114,35 @@ mod tests {
 
     #[test]
     fn deepseek_base_url_uses_thinking_disabled() {
-        let params = reasoning_disable_params(&provider("custom", "https://api.deepseek.com"));
+        let params = reasoning_disable_params(
+            &provider("custom", "https://api.deepseek.com"),
+            "deepseek-chat",
+        );
         let json = request_json(params);
         assert!(json.get("reasoning_effort").is_none());
         assert!(json.get("reasoning").is_none());
         assert_eq!(json["thinking"]["type"], "disabled");
+    }
+
+    #[test]
+    fn gemini_3_uses_minimal_and_gemini_25_uses_none() {
+        let g3 = reasoning_disable_params(
+            &provider(
+                "gemini",
+                "https://generativelanguage.googleapis.com/v1beta/openai",
+            ),
+            "gemini-3-flash-preview",
+        );
+        assert_eq!(request_json(g3)["reasoning_effort"], "minimal");
+
+        let g25 = reasoning_disable_params(
+            &provider(
+                "gemini",
+                "https://generativelanguage.googleapis.com/v1beta/openai",
+            ),
+            "gemini-2.5-flash",
+        );
+        assert_eq!(request_json(g25)["reasoning_effort"], "none");
     }
 
     #[test]

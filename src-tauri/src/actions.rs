@@ -113,6 +113,92 @@ const POST_PROCESS_TIMEOUT: Duration = Duration::from_secs(60);
 /// doesn't reset the tray or hide the overlay of a newer one.
 static RECORDING_SESSION: AtomicU64 = AtomicU64::new(0);
 
+static REWRITE_IN_FLIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+struct RewriteGuard;
+impl Drop for RewriteGuard {
+    fn drop(&mut self) {
+        REWRITE_IN_FLIGHT.store(false, Ordering::Release);
+    }
+}
+
+fn run_selected_text_rewrite(app: AppHandle, binding_id: String, selected_text: String) {
+    let session = RECORDING_SESSION.fetch_add(1, Ordering::SeqCst) + 1;
+    set_tray_state(&app, TrayIconState::Transcribing);
+    show_processing_overlay(&app);
+
+    tauri::async_runtime::spawn(async move {
+        let _guard = RewriteGuard;
+        let owns_ui = || RECORDING_SESSION.load(Ordering::SeqCst) == session;
+
+        let input_text = if let Some(dict) = app.try_state::<Arc<DictionaryManager>>() {
+            dict.apply_corrections(&selected_text)
+        } else {
+            selected_text
+        };
+
+        let processed =
+            process_transcription_output_for_binding(&app, &input_text, Some(binding_id.as_str()))
+                .await;
+
+        if processed.post_process_failed {
+            if owns_ui() {
+                notices::raise(
+                    &app,
+                    Notice::new(NoticeCode::PostProcessFailed, NoticeSource::Dictation),
+                );
+                set_tray_state(&app, TrayIconState::Idle);
+            }
+            return;
+        }
+
+        let rewritten = processed.final_text;
+        let app_for_paste = app.clone();
+        let paste_res = tokio::task::spawn_blocking(move || {
+            crate::clipboard::paste_rewrite(rewritten, app_for_paste)
+        })
+        .await;
+
+        match paste_res {
+            Ok(Ok(utils::PasteOutcome::Pasted)) => {
+                play_feedback_sound(&app, SoundType::Stop);
+                if owns_ui() {
+                    notices::clear(&app, NoticeSource::Dictation);
+                    utils::hide_recording_overlay(&app);
+                    set_tray_state(&app, TrayIconState::Idle);
+                }
+            }
+            Ok(Ok(utils::PasteOutcome::Blocked)) => {
+                if owns_ui() {
+                    notices::raise(
+                        &app,
+                        Notice::new(NoticeCode::PasteBlockedElevated, NoticeSource::Dictation),
+                    );
+                    set_tray_state(&app, TrayIconState::Idle);
+                }
+            }
+            Ok(Err(e)) => {
+                error!("Failed to paste rewritten selection: {}", e);
+                if owns_ui() {
+                    notices::raise(
+                        &app,
+                        Notice::new(NoticeCode::PasteFailed, NoticeSource::Dictation)
+                            .with_detail(e),
+                    );
+                    set_tray_state(&app, TrayIconState::Idle);
+                }
+            }
+            Err(e) => {
+                error!("Rewrite paste task panicked: {}", e);
+                if owns_ui() {
+                    utils::hide_recording_overlay(&app);
+                    set_tray_state(&app, TrayIconState::Idle);
+                }
+            }
+        }
+    });
+}
+
 /// Drop guard that finishes the transcription pipeline, including immediate
 /// model unloading on early exits.
 struct FinishGuard(AppHandle, Arc<TranscriptionManager>);
@@ -184,6 +270,54 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     }
 }
 
+fn compact_persona_markdown(raw: &str) -> String {
+    let mut body = raw.trim();
+    // Strip leading YAML frontmatter (`--- ... ---`) if present.
+    if let Some(after_start) = body.strip_prefix("---") {
+        if let Some(end_idx) = after_start.find("\n---") {
+            body = after_start[end_idx + "\n---".len()..].trim();
+        }
+    }
+
+    let mut kept_sections: Vec<String> = Vec::new();
+    let mut current_heading: Option<&str> = None;
+    let mut current_lines: Vec<&str> = Vec::new();
+
+    let flush_section = |heading: Option<&str>, lines: &mut Vec<&str>, out: &mut Vec<String>| {
+        let meaningful: Vec<&str> = lines
+            .drain(..)
+            .map(str::trim)
+            .filter(|line| {
+                !line.is_empty()
+                    && !line.eq_ignore_ascii_case("- (Not yet synthesized)")
+                    && !line.starts_with("This living profile is automatically synthesized")
+            })
+            .collect();
+        if meaningful.is_empty() {
+            return;
+        }
+        if let Some(h) = heading {
+            if h != "# Digital Self" {
+                out.push(h.to_string());
+            }
+        }
+        out.extend(meaningful.into_iter().map(str::to_string));
+    };
+
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('#') {
+            flush_section(current_heading, &mut current_lines, &mut kept_sections);
+            current_heading = Some(trimmed);
+        } else {
+            current_lines.push(trimmed);
+        }
+    }
+    flush_section(current_heading, &mut current_lines, &mut kept_sections);
+
+    kept_sections.join("\n")
+}
+
 async fn build_post_process_context(
     app: &AppHandle,
     settings: &AppSettings,
@@ -220,7 +354,7 @@ async fn build_post_process_context(
         }
         if !glossary_lines.is_empty() {
             sections.push(format!(
-                "Relevant Personal Glossary (prefer these spellings/replacements when matching the intended meaning):\n{}",
+                "Relevant Personal Glossary (authoritative canonical spellings/replacements):\n{}",
                 glossary_lines.join("\n")
             ));
         }
@@ -233,11 +367,11 @@ async fn build_post_process_context(
         }
         if let Some(ds) = app.try_state::<Arc<DigitalSelfManager>>() {
             if let Ok(persona) = ds.read_persona_markdown() {
-                let trimmed = persona.trim();
-                if !trimmed.is_empty() {
+                let compacted = compact_persona_markdown(&persona);
+                if !compacted.is_empty() {
                     ds_lines.push(format!(
-                        "- User profile summary:\n{}",
-                        truncate_chars(trimmed, 1200)
+                        "- Authoritative User Profile (prefer these exact spellings for names, projects, and tech terms — including English technical names over Korean transliterations when appropriate — over memory snippets or raw transcript):\n{}",
+                        truncate_chars(&compacted, 2400)
                     ));
                 }
             }
@@ -261,7 +395,7 @@ async fn build_post_process_context(
                     .collect();
                 if !memory_items.is_empty() {
                     ds_lines.push(format!(
-                        "- Relevant personal memories/terms:\n{}",
+                        "- Background Memory Snippets (secondary context only; may contain past speech-to-text typos, so NEVER override spellings in the Authoritative User Profile or Personal Glossary):\n{}",
                         memory_items.join("\n")
                     ));
                 }
@@ -269,7 +403,7 @@ async fn build_post_process_context(
         }
         if !ds_lines.is_empty() {
             sections.push(format!(
-                "User Context (use only to disambiguate names, jargon, and tone; do not invent extra content):\n{}",
+                "User Context (use to disambiguate names, jargon, and tone; do not invent extra content):\n{}",
                 ds_lines.join("\n")
             ));
         }
@@ -342,13 +476,14 @@ async fn post_process_transcription(
     settings: &AppSettings,
     transcription: &str,
 ) -> PostProcessOutcome {
-    post_process_transcription_with_context(settings, transcription, None).await
+    post_process_transcription_with_context(settings, transcription, None, None).await
 }
 
 async fn post_process_transcription_with_context(
     settings: &AppSettings,
     transcription: &str,
     extra_context: Option<&str>,
+    binding_id: Option<&str>,
 ) -> PostProcessOutcome {
     if is_blank_transcription(transcription) {
         debug!("Post-processing skipped because the transcription is empty");
@@ -377,25 +512,10 @@ async fn post_process_transcription_with_context(
         return PostProcessOutcome::Failed;
     }
 
-    let selected_prompt_id = match &settings.post_process_selected_prompt_id {
-        Some(id) => id.clone(),
+    let prompt = match settings.prompt_for_post_process_binding(binding_id) {
+        Some(p) => p.prompt.clone(),
         None => {
-            debug!("Post-processing skipped because no prompt is selected");
-            return PostProcessOutcome::Failed;
-        }
-    };
-
-    let prompt = match settings
-        .post_process_prompts
-        .iter()
-        .find(|prompt| prompt.id == selected_prompt_id)
-    {
-        Some(prompt) => prompt.prompt.clone(),
-        None => {
-            debug!(
-                "Post-processing skipped because prompt '{}' was not found",
-                selected_prompt_id
-            );
+            debug!("Post-processing skipped because no prompt is configured");
             return PostProcessOutcome::Failed;
         }
     };
@@ -416,10 +536,10 @@ async fn post_process_transcription_with_context(
         .cloned()
         .unwrap_or_default();
 
-    // Ask these providers to skip reasoning/thinking — post-processing rarely
+    // Ask these providers to skip/minimize reasoning/thinking — post-processing rarely
     // benefits from it and it adds seconds of latency. llm_client picks the
     // field the endpoint understands and retries without it if rejected.
-    let disable_reasoning = matches!(provider.id.as_str(), "custom" | "openrouter");
+    let disable_reasoning = matches!(provider.id.as_str(), "custom" | "openrouter" | "gemini");
 
     if provider.supports_structured_output {
         debug!("Using structured outputs for provider '{}'", provider.id);
@@ -592,13 +712,30 @@ pub(crate) async fn process_transcription_output(
     transcription: &str,
     post_process: bool,
 ) -> ProcessedTranscription {
+    process_transcription_output_for_binding(
+        app,
+        transcription,
+        if post_process {
+            Some("transcribe_with_post_process")
+        } else {
+            None
+        },
+    )
+    .await
+}
+
+pub(crate) async fn process_transcription_output_for_binding(
+    app: &AppHandle,
+    transcription: &str,
+    post_process_binding_id: Option<&str>,
+) -> ProcessedTranscription {
     let settings = get_settings(app);
     let mut final_text = transcription.to_string();
     let mut post_processed_text: Option<String> = None;
     let mut post_process_prompt: Option<String> = None;
     let mut post_process_failed = false;
 
-    if post_process {
+    if let Some(binding_id) = post_process_binding_id {
         let extra_context = build_post_process_context(app, &settings, &final_text).await;
         // A reply that's blank once cleaned is no better than none.
         let outcome = match tokio::time::timeout(
@@ -607,6 +744,7 @@ pub(crate) async fn process_transcription_output(
                 &settings,
                 &final_text,
                 extra_context.as_deref(),
+                Some(binding_id),
             ),
         )
         .await
@@ -629,14 +767,8 @@ pub(crate) async fn process_transcription_output(
                 post_processed_text = Some(processed_text.clone());
                 final_text = processed_text;
 
-                if let Some(prompt_id) = &settings.post_process_selected_prompt_id {
-                    if let Some(prompt) = settings
-                        .post_process_prompts
-                        .iter()
-                        .find(|prompt| &prompt.id == prompt_id)
-                    {
-                        post_process_prompt = Some(prompt.prompt.clone());
-                    }
+                if let Some(prompt) = settings.prompt_for_post_process_binding(Some(binding_id)) {
+                    post_process_prompt = Some(prompt.prompt.clone());
                 }
             }
         }
@@ -654,6 +786,26 @@ impl ShortcutAction for TranscribeAction {
     fn start(&self, app: &AppHandle, binding_id: &str, _shortcut_str: &str) {
         let start_time = Instant::now();
         debug!("TranscribeAction::start called for binding: {}", binding_id);
+
+        let initial_settings = get_settings(app);
+        if self.post_process && initial_settings.post_process_rewrite_selected_text {
+            if let Some(selected_text) = crate::selection::get_selected_text() {
+                if REWRITE_IN_FLIGHT
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    debug!(
+                        "Selected text detected ({} chars) for '{}'; running smart rewrite",
+                        selected_text.chars().count(),
+                        binding_id
+                    );
+                    run_selected_text_rewrite(app.clone(), binding_id.to_string(), selected_text);
+                } else {
+                    debug!("Smart rewrite already in flight; ignoring duplicate trigger");
+                }
+                return;
+            }
+        }
 
         // Load model in the background
         let tm = app.state::<Arc<TranscriptionManager>>();
@@ -979,7 +1131,15 @@ impl ShortcutAction for TranscribeAction {
                                 }
                             }
                             let Some(processed) = complete_unless_cancelled(
-                                process_transcription_output(&ah, &transcription, post_process),
+                                process_transcription_output_for_binding(
+                                    &ah,
+                                    &transcription,
+                                    if post_process {
+                                        Some(binding_id.as_str())
+                                    } else {
+                                        None
+                                    },
+                                ),
                                 || rm.was_cancelled_since(cancel_generation),
                             )
                             .await
@@ -1326,13 +1486,15 @@ pub static ACTION_MAP: Lazy<HashMap<String, Arc<dyn ShortcutAction>>> = Lazy::ne
             capture_only: false,
         }) as Arc<dyn ShortcutAction>,
     );
-    map.insert(
-        "transcribe_with_post_process".to_string(),
-        Arc::new(TranscribeAction {
-            post_process: true,
-            capture_only: false,
-        }) as Arc<dyn ShortcutAction>,
-    );
+    for slot_id in crate::settings::POST_PROCESS_BINDING_IDS {
+        map.insert(
+            slot_id.to_string(),
+            Arc::new(TranscribeAction {
+                post_process: true,
+                capture_only: false,
+            }) as Arc<dyn ShortcutAction>,
+        );
+    }
     map.insert(
         "capture_thought".to_string(),
         Arc::new(TranscribeAction {
@@ -1354,9 +1516,9 @@ pub static ACTION_MAP: Lazy<HashMap<String, Arc<dyn ShortcutAction>>> = Lazy::ne
 #[cfg(test)]
 mod tests {
     use super::{
-        build_system_prompt, complete_unless_cancelled, is_blank_transcription,
-        non_blank_post_processed_text, post_process_transcription, should_use_streaming_overlay,
-        strip_invisible_chars, strip_think_block, PostProcessOutcome,
+        build_system_prompt, compact_persona_markdown, complete_unless_cancelled,
+        is_blank_transcription, non_blank_post_processed_text, post_process_transcription,
+        should_use_streaming_overlay, strip_invisible_chars, strip_think_block, PostProcessOutcome,
     };
     use crate::settings::{get_default_settings, AppSettings, OverlayStyle};
     use std::future;
@@ -1556,5 +1718,16 @@ mod tests {
         assert!(!prompt.contains("${output}"));
         assert!(prompt.contains("Relevant Personal Glossary:"));
         assert!(prompt.contains("\"우타\" -> \"오타\""));
+    }
+
+    #[test]
+    fn compact_persona_strips_frontmatter_and_placeholders() {
+        let raw = "---\nschema: digital-self/v1\n---\n\n# Digital Self\n\nThis living profile is automatically synthesized from your spoken voice inputs.\n\n## Core Identity & Values\n- (Not yet synthesized)\n\n## Open Questions & Goals\n- (Not yet synthesized)\n- 진행 중인 프로젝트: Handy2 (알파고스트)\n- 주력 기술 스택: Rust, Tauri";
+        let compacted = compact_persona_markdown(raw);
+        assert!(!compacted.contains("schema: digital-self/v1"));
+        assert!(!compacted.contains("Not yet synthesized"));
+        assert!(!compacted.contains("Core Identity & Values"));
+        assert!(compacted.contains("진행 중인 프로젝트: Handy2 (알파고스트)"));
+        assert!(compacted.contains("주력 기술 스택: Rust, Tauri"));
     }
 }

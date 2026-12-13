@@ -900,6 +900,21 @@ fn sends_keys(paste_method: PasteMethod) -> bool {
 /// Pastes `text` into the focused app. Call from a worker thread, never the main
 /// thread: it sleeps between steps (input injection hops via `with_enigo`).
 pub fn paste(text: String, app_handle: AppHandle) -> Result<PasteOutcome, String> {
+    paste_with_options(text, app_handle, true, true)
+}
+
+/// Pastes rewritten selection text without appending a trailing space or firing
+/// auto-submit (so replacing an inline draft never accidentally submits a form/chat).
+pub fn paste_rewrite(text: String, app_handle: AppHandle) -> Result<PasteOutcome, String> {
+    paste_with_options(text, app_handle, false, false)
+}
+
+fn paste_with_options(
+    text: String,
+    app_handle: AppHandle,
+    allow_trailing_space: bool,
+    allow_auto_submit: bool,
+) -> Result<PasteOutcome, String> {
     let _paste = PASTE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let settings = get_settings(&app_handle);
 
@@ -908,7 +923,13 @@ pub fn paste(text: String, app_handle: AppHandle) -> Result<PasteOutcome, String
     // paste still runs as usual; only what Handy reports changes.
     let blocked =
         sends_keys(settings.paste_method) && crate::utils::foreground_window_is_elevated();
-    let result = paste_as_configured(text, app_handle, settings);
+    let result = paste_as_configured(
+        text,
+        app_handle,
+        settings,
+        allow_trailing_space,
+        allow_auto_submit,
+    );
     if !blocked {
         return result.map(|()| PasteOutcome::Pasted);
     }
@@ -922,13 +943,15 @@ fn paste_as_configured(
     text: String,
     app_handle: AppHandle,
     settings: AppSettings,
+    allow_trailing_space: bool,
+    allow_auto_submit: bool,
 ) -> Result<(), String> {
     let paste_method = settings.paste_method;
     let paste_delay_ms = settings.paste_delay_ms;
     let paste_delay_after_ms = settings.paste_delay_after_ms;
 
     // Append trailing space if setting is enabled
-    let text = if settings.append_trailing_space {
+    let text = if allow_trailing_space && settings.append_trailing_space {
         format!("{} ", text)
     } else {
         text
@@ -1003,7 +1026,7 @@ fn paste_as_configured(
         }
     }
 
-    if should_send_auto_submit(settings.auto_submit, paste_method) {
+    if allow_auto_submit && should_send_auto_submit(settings.auto_submit, paste_method) {
         std::thread::sleep(Duration::from_millis(50));
         let auto_submit_key = settings.auto_submit_key;
         if let Err(error) = with_enigo(&app_handle, move |enigo| {

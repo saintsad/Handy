@@ -135,6 +135,9 @@ fn reconcile_cancel_shortcut(app: &AppHandle) {
 
 /// Register a shortcut using the appropriate implementation
 pub fn register_shortcut(app: &AppHandle, binding: ShortcutBinding) -> Result<(), String> {
+    if binding.current_binding.trim().is_empty() {
+        return Ok(());
+    }
     let settings = get_settings(app);
     match settings.keyboard_implementation {
         KeyboardImplementation::Tauri => tauri_impl::register_shortcut(app, binding),
@@ -145,6 +148,9 @@ pub fn register_shortcut(app: &AppHandle, binding: ShortcutBinding) -> Result<()
 
 /// Unregister a shortcut using the appropriate implementation
 pub fn unregister_shortcut(app: &AppHandle, binding: ShortcutBinding) -> Result<(), String> {
+    if binding.current_binding.trim().is_empty() {
+        return Ok(());
+    }
     let settings = get_settings(app);
     match settings.keyboard_implementation {
         KeyboardImplementation::Tauri => tauri_impl::unregister_shortcut(app, binding),
@@ -171,8 +177,10 @@ pub fn change_binding(
     id: String,
     binding: String,
 ) -> Result<BindingResponse, String> {
-    // Reject empty bindings — every shortcut should have a value
-    if binding.trim().is_empty() {
+    let is_optional_empty =
+        settings::is_optional_post_process_binding(&id) && binding.trim().is_empty();
+    // Reject empty bindings except for optional post-process profile slots (2..=4)
+    if binding.trim().is_empty() && !is_optional_empty {
         return Err("Binding cannot be empty".to_string());
     }
 
@@ -225,6 +233,19 @@ pub fn change_binding(
     if let Err(e) = unregister_shortcut(&app, binding_to_modify.clone()) {
         let error_msg = format!("Failed to unregister shortcut: {}", e);
         error!("change_binding error: {}", error_msg);
+    }
+
+    if is_optional_empty {
+        let mut updated_binding = binding_to_modify.clone();
+        updated_binding.current_binding = String::new();
+        settings.bindings.insert(id, updated_binding.clone());
+        settings::write_settings(&app, settings);
+        crate::secure_input::reconcile_fallback(&app);
+        return Ok(BindingResponse {
+            success: true,
+            binding: Some(updated_binding),
+            error: None,
+        });
     }
 
     // Validate the new shortcut for the current keyboard implementation
@@ -311,7 +332,10 @@ pub fn resume_all_shortcuts(app: &AppHandle) {
         if id == "cancel" {
             continue;
         }
-        if id == "transcribe_with_post_process" && !settings.post_process_enabled {
+        if settings::is_post_process_binding(id) && !settings.post_process_enabled {
+            continue;
+        }
+        if binding.current_binding.trim().is_empty() {
             continue;
         }
         if let Err(e) = register_shortcut(app, binding.clone()) {
@@ -506,8 +530,8 @@ fn register_all_shortcuts_for_implementation(
             continue;
         }
 
-        // Skip post-processing shortcut when the feature is disabled
-        if id == "transcribe_with_post_process" && !current_settings.post_process_enabled {
+        // Skip post-processing shortcuts when the feature is disabled
+        if settings::is_post_process_binding(id) && !current_settings.post_process_enabled {
             continue;
         }
 
@@ -516,6 +540,10 @@ fn register_all_shortcuts_for_implementation(
             .get(id)
             .cloned()
             .unwrap_or_else(|| default_binding.clone());
+
+        if binding.current_binding.trim().is_empty() {
+            continue;
+        }
 
         // Validate the shortcut for the target implementation
         if let Err(e) =
@@ -1112,16 +1140,17 @@ pub fn change_post_process_enabled_setting(app: AppHandle, enabled: bool) -> Res
     settings.post_process_enabled = enabled;
     settings::write_settings(&app, settings.clone());
 
-    // Register or unregister the post-processing shortcut
-    if let Some(binding) = settings
-        .bindings
-        .get("transcribe_with_post_process")
-        .cloned()
-    {
-        if enabled {
-            let _ = register_shortcut(&app, binding);
-        } else {
-            let _ = unregister_shortcut(&app, binding);
+    // Register or unregister all active post-processing profile shortcuts
+    for slot_id in settings::POST_PROCESS_BINDING_IDS {
+        if let Some(binding) = settings.bindings.get(slot_id).cloned() {
+            if binding.current_binding.trim().is_empty() {
+                continue;
+            }
+            if enabled {
+                let _ = register_shortcut(&app, binding);
+            } else {
+                let _ = unregister_shortcut(&app, binding);
+            }
         }
     }
 
@@ -1149,6 +1178,18 @@ pub fn change_post_process_inject_digital_self_setting(
 ) -> Result<(), String> {
     let mut settings = settings::get_settings(&app);
     settings.post_process_inject_digital_self = enabled;
+    settings::write_settings(&app, settings);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn change_post_process_rewrite_selected_text_setting(
+    app: AppHandle,
+    enabled: bool,
+) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.post_process_rewrite_selected_text = enabled;
     settings::write_settings(&app, settings);
     Ok(())
 }
@@ -1339,6 +1380,9 @@ pub fn delete_post_process_prompt(app: AppHandle, id: String) -> Result<(), Stri
         settings.post_process_selected_prompt_id =
             settings.post_process_prompts.first().map(|p| p.id.clone());
     }
+    settings
+        .post_process_slot_prompts
+        .retain(|_, prompt_id| prompt_id != &id);
 
     settings::write_settings(&app, settings);
     Ok(())
@@ -1399,7 +1443,43 @@ pub fn set_post_process_selected_prompt(app: AppHandle, id: String) -> Result<()
         return Err(format!("Prompt with id '{}' not found", id));
     }
 
-    settings.post_process_selected_prompt_id = Some(id);
+    settings.post_process_selected_prompt_id = Some(id.clone());
+    settings
+        .post_process_slot_prompts
+        .insert("transcribe_with_post_process".to_string(), id);
+    settings::write_settings(&app, settings);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_post_process_slot_prompt(
+    app: AppHandle,
+    binding_id: String,
+    prompt_id: String,
+) -> Result<(), String> {
+    if !settings::is_post_process_binding(&binding_id) {
+        return Err(format!(
+            "Invalid post-processing binding id '{}'",
+            binding_id
+        ));
+    }
+
+    let mut settings = settings::get_settings(&app);
+    if !settings
+        .post_process_prompts
+        .iter()
+        .any(|p| p.id == prompt_id)
+    {
+        return Err(format!("Prompt with id '{}' not found", prompt_id));
+    }
+
+    settings
+        .post_process_slot_prompts
+        .insert(binding_id.clone(), prompt_id.clone());
+    if binding_id == "transcribe_with_post_process" {
+        settings.post_process_selected_prompt_id = Some(prompt_id);
+    }
     settings::write_settings(&app, settings);
     Ok(())
 }

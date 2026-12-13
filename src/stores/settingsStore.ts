@@ -168,6 +168,8 @@ const settingUpdaters: {
     commands.changePostProcessInjectDictionarySetting(value as boolean),
   post_process_inject_digital_self: (value) =>
     commands.changePostProcessInjectDigitalSelfSetting(value as boolean),
+  post_process_rewrite_selected_text: (value) =>
+    commands.changePostProcessRewriteSelectedTextSetting(value as boolean),
   post_process_selected_prompt_id: (value) =>
     commands.setPostProcessSelectedPrompt(value as string),
   mute_while_recording: (value) =>
@@ -435,7 +437,7 @@ export const useSettingsStore = create<SettingsStore>()(
         console.error(`Failed to update binding ${id}:`, error);
 
         // Rollback on error
-        if (originalBinding && get().settings) {
+        if (originalBinding !== undefined && get().settings) {
           set((state) => ({
             settings: state.settings
               ? {

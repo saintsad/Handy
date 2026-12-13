@@ -339,6 +339,7 @@
         "none": "설정된 단축키 없음",
         "notFound": "단축키를 찾을 수 없음",
         "pressKeys": "키를 눌러주세요...",
+        "unassigned": "미지정 (클릭하여 설정)",
         "bindings": {
           "transcribe": {
             "name": "음성 텍스트 변환 단축키",
@@ -351,6 +352,18 @@
           "transcribe_with_post_process": {
             "name": "후처리 단축키",
             "description": "선택 사항: 항상 AI 후처리를 적용하는 전용 단축키입니다."
+          },
+          "transcribe_with_post_process_2": {
+            "name": "후처리 프로필 2",
+            "description": "후처리 프로필 슬롯 2에 연결된 전용 단축키입니다."
+          },
+          "transcribe_with_post_process_3": {
+            "name": "후처리 프로필 3",
+            "description": "후처리 프로필 슬롯 3에 연결된 전용 단축키입니다."
+          },
+          "transcribe_with_post_process_4": {
+            "name": "후처리 프로필 4",
+            "description": "후처리 프로필 슬롯 4에 연결된 전용 단축키입니다."
           },
           "capture_thought": {
             "name": "생각 캡처 단축키",
@@ -676,6 +689,17 @@
     "postProcessing": {
       "hotkey": {
         "title": "단축키"
+      },
+      "slots": {
+        "groupTitle": "프로필별 후처리 단축키 (4개 슬롯)",
+        "primaryTitle": "프로필 1 (기본)",
+        "primaryDescription": "기본 후처리 단축키와 실행할 프롬프트를 지정합니다.",
+        "slotTitle": "프로필 {{number}}",
+        "slotDescription": "프로필 {{number}} 전용 단축키와 실행할 프롬프트를 지정합니다. 초기화 버튼으로 단축키를 비울 수 있습니다.",
+        "rewriteSelectedText": {
+          "title": "선택된 텍스트 즉시 리라이트",
+          "description": "글자를 드래그해 선택한 상태에서 프로필 단축키(1~4)를 누르면 음성 녹음 대신 해당 프로필의 프롬프트와 컨텍스트로 선택한 문장을 바로 고쳐 바꿔 줍니다."
+        }
       },
       "api": {
         "title": "API",

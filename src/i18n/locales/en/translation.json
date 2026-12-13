@@ -339,6 +339,7 @@
         "none": "No shortcuts configured",
         "notFound": "Shortcut not found",
         "pressKeys": "Press keys...",
+        "unassigned": "Not set",
         "bindings": {
           "transcribe": {
             "name": "Transcribe Shortcut",
@@ -351,6 +352,18 @@
           "transcribe_with_post_process": {
             "name": "Post-Processing Hotkey",
             "description": "Optional: A dedicated hotkey that always applies AI post-processing to your transcription."
+          },
+          "transcribe_with_post_process_2": {
+            "name": "Post-Processing Profile 2",
+            "description": "Dedicated hotkey for post-processing profile slot 2."
+          },
+          "transcribe_with_post_process_3": {
+            "name": "Post-Processing Profile 3",
+            "description": "Dedicated hotkey for post-processing profile slot 3."
+          },
+          "transcribe_with_post_process_4": {
+            "name": "Post-Processing Profile 4",
+            "description": "Dedicated hotkey for post-processing profile slot 4."
           },
           "capture_thought": {
             "name": "Capture Thought Shortcut",
@@ -676,6 +689,17 @@
     "postProcessing": {
       "hotkey": {
         "title": "Hotkey"
+      },
+      "slots": {
+        "groupTitle": "Profile Hotkeys (4 Slots)",
+        "primaryTitle": "Profile 1 (Primary)",
+        "primaryDescription": "Primary post-processing shortcut and its assigned prompt.",
+        "slotTitle": "Profile {{number}}",
+        "slotDescription": "Optional shortcut for profile {{number}} and the prompt it runs. Reset clears the shortcut.",
+        "rewriteSelectedText": {
+          "title": "Rewrite Selected Text Instead of Recording",
+          "description": "When text is highlighted in the active app, pressing any profile hotkey rewrites the selected text with that profile's prompt and context instead of starting voice recording."
+        }
       },
       "api": {
         "title": "API",

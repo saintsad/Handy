@@ -24,6 +24,7 @@ pub mod portable;
 #[cfg(target_os = "linux")]
 mod primary_selection;
 mod secure_input;
+mod selection;
 mod settings;
 mod shortcut;
 mod signal_handle;
@@ -1128,6 +1129,7 @@ fn build_specta_builder() -> Builder<tauri::Wry> {
             shortcut::change_post_process_enabled_setting,
             shortcut::change_post_process_inject_dictionary_setting,
             shortcut::change_post_process_inject_digital_self_setting,
+            shortcut::change_post_process_rewrite_selected_text_setting,
             shortcut::change_experimental_enabled_setting,
             shortcut::change_post_process_base_url_setting,
             shortcut::change_post_process_api_format_setting,
@@ -1139,6 +1141,7 @@ fn build_specta_builder() -> Builder<tauri::Wry> {
             shortcut::update_post_process_prompt,
             shortcut::delete_post_process_prompt,
             shortcut::set_post_process_selected_prompt,
+            shortcut::set_post_process_slot_prompt,
             shortcut::update_custom_words,
             shortcut::suspend_all_bindings,
             shortcut::resume_all_bindings,

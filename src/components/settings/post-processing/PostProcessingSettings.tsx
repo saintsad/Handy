@@ -1,7 +1,12 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { RefreshCcw } from "lucide-react";
 import { commands, type PostProcessApiFormat } from "@/bindings";
+import { formatKeyCombination } from "@/lib/utils/keyboard";
+import { useOsType } from "@/hooks/useOsType";
+import { useShortcutCapture } from "@/hooks/useShortcutCapture";
+import { usePressAway } from "@/hooks/usePressAway";
+import { notify } from "@/stores/noticeStore";
 
 import { Alert } from "../../ui/Alert";
 import {
@@ -20,7 +25,6 @@ import { BaseUrlField } from "../PostProcessingSettingsApi/BaseUrlField";
 import { ApiKeyField } from "../PostProcessingSettingsApi/ApiKeyField";
 import { ModelSelect } from "../PostProcessingSettingsApi/ModelSelect";
 import { usePostProcessProviderState } from "../PostProcessingSettingsApi/usePostProcessProviderState";
-import { ShortcutInput } from "../ShortcutInput";
 import { useSettings } from "../../../hooks/useSettings";
 
 const PostProcessingSettingsApiComponent: React.FC = () => {
@@ -463,18 +467,155 @@ export const PostProcessingSettingsPrompts = React.memo(
 );
 PostProcessingSettingsPrompts.displayName = "PostProcessingSettingsPrompts";
 
+const POST_PROCESS_SLOTS = [
+  "transcribe_with_post_process",
+  "transcribe_with_post_process_2",
+  "transcribe_with_post_process_3",
+  "transcribe_with_post_process_4",
+] as const;
+
+const PostProcessSlotRow: React.FC<{
+  slotId: string;
+  slotNumber: number;
+  grouped?: boolean;
+}> = ({ slotId, slotNumber, grouped = true }) => {
+  const { t } = useTranslation();
+  const osType = useOsType();
+  const {
+    getSetting,
+    resetBinding,
+    refreshSettings,
+    isUpdating,
+    settings,
+  } = useSettings();
+  const { capturing, partial, start, cancel } = useShortcutCapture(
+    slotId,
+    osType,
+  );
+  const shortcutRef = useRef<HTMLDivElement | null>(null);
+  const [updatingPrompt, setUpdatingPrompt] = useState(false);
+
+  usePressAway(capturing, shortcutRef, cancel);
+
+  const bindings = getSetting("bindings") || {};
+  const binding = bindings[slotId];
+  const prompts = settings?.post_process_prompts || [];
+  const slotPrompts = settings?.post_process_slot_prompts || {};
+  const fallbackPromptId = settings?.post_process_selected_prompt_id ?? prompts[0]?.id ?? null;
+  const assignedPromptId = slotPrompts[slotId] ?? fallbackPromptId;
+
+  const isPrimary = slotNumber === 1;
+  const title = isPrimary
+    ? t("settings.postProcessing.slots.primaryTitle")
+    : t("settings.postProcessing.slots.slotTitle", { number: slotNumber });
+  const description = isPrimary
+    ? t("settings.postProcessing.slots.primaryDescription")
+    : t("settings.postProcessing.slots.slotDescription", {
+        number: slotNumber,
+      });
+
+  const handlePromptChange = async (promptId: string) => {
+    setUpdatingPrompt(true);
+    try {
+      const res = await commands.setPostProcessSlotPrompt(slotId, promptId);
+      if (res.status === "ok") {
+        await refreshSettings();
+      } else {
+        notify({ title: res.error });
+      }
+    } finally {
+      setUpdatingPrompt(false);
+    }
+  };
+
+  return (
+    <SettingContainer
+      title={title}
+      description={description}
+      descriptionMode="tooltip"
+      grouped={grouped}
+      layout="horizontal"
+    >
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <div className="flex items-center space-x-1">
+          {capturing ? (
+            <div
+              ref={shortcutRef}
+              className="px-2 py-1 text-sm font-semibold border border-logo-primary bg-logo-primary/20 rounded-md"
+            >
+              {partial
+                ? formatKeyCombination(partial, osType)
+                : t("settings.general.shortcut.pressKeys")}
+            </div>
+          ) : (
+            <div
+              className={`px-2 py-1 text-sm font-semibold bg-wash border border-line-strong hover:bg-logo-primary/10 rounded-md cursor-pointer hover:border-logo-primary ${
+                binding?.current_binding ? "" : "text-ink-3"
+              }`}
+              onClick={start}
+            >
+              {binding?.current_binding
+                ? formatKeyCombination(binding.current_binding, osType)
+                : t("settings.general.shortcut.unassigned")}
+            </div>
+          )}
+          <ResetButton
+            ariaLabel={t("common.resetSetting", { setting: title })}
+            onClick={() => void resetBinding(slotId)}
+            disabled={isUpdating(`binding_${slotId}`)}
+          />
+        </div>
+
+        <Dropdown
+          options={prompts.map((p) => ({
+            value: p.id,
+            label: p.name,
+          }))}
+          selectedValue={assignedPromptId}
+          onSelect={(value) => void handlePromptChange(value)}
+          placeholder={
+            prompts.length === 0
+              ? t("settings.postProcessing.prompts.noPrompts")
+              : t("settings.postProcessing.prompts.selectPrompt")
+          }
+          disabled={prompts.length === 0 || updatingPrompt}
+          className="min-w-36 max-w-48"
+        />
+      </div>
+    </SettingContainer>
+  );
+};
+
 export const PostProcessingSettings: React.FC = () => {
   const { t } = useTranslation();
   const { getSetting, updateSetting, isUpdating } = useSettings();
   const injectDictionary = getSetting("post_process_inject_dictionary") ?? true;
   const injectDigitalSelf =
     getSetting("post_process_inject_digital_self") ?? false;
+  const rewriteSelectedText =
+    getSetting("post_process_rewrite_selected_text") ?? true;
 
   return (
     <div className="max-w-3xl w-full mx-auto space-y-6">
-      <SettingsGroup title={t("settings.postProcessing.hotkey.title")}>
-        <ShortcutInput
-          shortcutId="transcribe_with_post_process"
+      <SettingsGroup title={t("settings.postProcessing.slots.groupTitle")}>
+        {POST_PROCESS_SLOTS.map((slotId, idx) => (
+          <PostProcessSlotRow
+            key={slotId}
+            slotId={slotId}
+            slotNumber={idx + 1}
+            grouped={true}
+          />
+        ))}
+        <ToggleSwitch
+          checked={rewriteSelectedText}
+          onChange={(enabled) =>
+            updateSetting("post_process_rewrite_selected_text", enabled)
+          }
+          isUpdating={isUpdating("post_process_rewrite_selected_text")}
+          label={t("settings.postProcessing.slots.rewriteSelectedText.title")}
+          description={t(
+            "settings.postProcessing.slots.rewriteSelectedText.description",
+          )}
           descriptionMode="tooltip"
           grouped={true}
         />

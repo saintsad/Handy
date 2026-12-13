@@ -355,11 +355,24 @@
           "capture_thought": {
             "name": "Capture Thought Shortcut",
             "description": "Record speech straight into your permanent Digital Self archive without pasting into any app."
+          },
+          "transcribe_with_post_process_2": {
+            "name": "Post-Processing Profile 2",
+            "description": "Dedicated hotkey for post-processing profile slot 2."
+          },
+          "transcribe_with_post_process_3": {
+            "name": "Post-Processing Profile 3",
+            "description": "Dedicated hotkey for post-processing profile slot 3."
+          },
+          "transcribe_with_post_process_4": {
+            "name": "Post-Processing Profile 4",
+            "description": "Dedicated hotkey for post-processing profile slot 4."
           }
         },
         "errors": {
           "set": "Không thể đặt phím tắt: {{error}}"
-        }
+        },
+        "unassigned": "Not set"
       },
       "language": {
         "title": "Ngôn ngữ",
@@ -744,6 +757,17 @@
         "injectDigitalSelf": {
           "title": "Inject Digital Self & Active App Context",
           "description": "Includes your Digital Self persona summary, relevant memory fragments, and the currently active app name to improve disambiguation and translation."
+        }
+      },
+      "slots": {
+        "groupTitle": "Profile Hotkeys (4 Slots)",
+        "primaryTitle": "Profile 1 (Primary)",
+        "primaryDescription": "Primary post-processing shortcut and its assigned prompt.",
+        "slotTitle": "Profile {{number}}",
+        "slotDescription": "Optional shortcut for profile {{number}} and the prompt it runs. Reset clears the shortcut.",
+        "rewriteSelectedText": {
+          "title": "Rewrite Selected Text Instead of Recording",
+          "description": "When text is highlighted in the active app, pressing any profile hotkey rewrites the selected text with that profile's prompt and context instead of starting voice recording."
         }
       }
     },

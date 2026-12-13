@@ -120,16 +120,40 @@ impl HandyKeysState {
         let mut hotkey_to_binding: HashMap<HotkeyId, (String, String)> = HashMap::new(); // (binding_id, hotkey_string)
 
         loop {
-            // Check for hotkey events (non-blocking)
+            // Drain all pending hotkey events first so if a compound shortcut like
+            // `transcribe_with_post_process` (`shift_left+fn`) fires alongside
+            // `transcribe` (`fn`), the more specific post-process binding wins.
+            let mut batch: Vec<(String, String, HotkeyState)> = Vec::new();
             while let Some(event) = manager.try_recv() {
                 if let Some((binding_id, hotkey_string)) = hotkey_to_binding.get(&event.id) {
-                    debug!(
-                        "handy-keys event: binding={}, hotkey={}, state={:?}",
-                        binding_id, hotkey_string, event.state
-                    );
-                    let is_pressed = event.state == HotkeyState::Pressed;
-                    handle_shortcut_event(&app, binding_id, hotkey_string, is_pressed);
+                    batch.push((binding_id.clone(), hotkey_string.clone(), event.state));
                 }
+            }
+
+            let has_post_process_press = batch.iter().any(|(id, _, state)| {
+                settings::is_post_process_binding(id) && *state == HotkeyState::Pressed
+            });
+            let has_post_process_release = batch.iter().any(|(id, _, state)| {
+                settings::is_post_process_binding(id) && *state == HotkeyState::Released
+            });
+
+            for (binding_id, hotkey_string, state) in batch {
+                if binding_id == "transcribe"
+                    && ((state == HotkeyState::Pressed && has_post_process_press)
+                        || (state == HotkeyState::Released && has_post_process_release))
+                {
+                    debug!(
+                        "Suppressed '{}' ({}) in favor of simultaneous 'transcribe_with_post_process'",
+                        binding_id, hotkey_string
+                    );
+                    continue;
+                }
+                debug!(
+                    "handy-keys event: binding={}, hotkey={}, state={:?}",
+                    binding_id, hotkey_string, state
+                );
+                let is_pressed = state == HotkeyState::Pressed;
+                handle_shortcut_event(&app, &binding_id, &hotkey_string, is_pressed);
             }
 
             // Check for commands (non-blocking with timeout)
@@ -429,8 +453,8 @@ pub fn init_shortcuts(app: &AppHandle) -> Result<(), String> {
         if id == "cancel" {
             continue;
         }
-        // Skip post-processing shortcut when the feature is disabled
-        if id == "transcribe_with_post_process" && !user_settings.post_process_enabled {
+        // Skip post-processing shortcuts when the feature is disabled
+        if settings::is_post_process_binding(&id) && !user_settings.post_process_enabled {
             continue;
         }
 
@@ -439,6 +463,10 @@ pub fn init_shortcuts(app: &AppHandle) -> Result<(), String> {
             .get(&id)
             .cloned()
             .unwrap_or(default_binding);
+
+        if binding.current_binding.trim().is_empty() {
+            continue;
+        }
 
         if let Err(e) = state.register(&binding) {
             error!(
@@ -455,6 +483,9 @@ pub fn init_shortcuts(app: &AppHandle) -> Result<(), String> {
 
 /// Register a shortcut
 pub fn register_shortcut(app: &AppHandle, binding: ShortcutBinding) -> Result<(), String> {
+    if binding.current_binding.trim().is_empty() {
+        return Ok(());
+    }
     let state = app
         .try_state::<HandyKeysState>()
         .ok_or("HandyKeysState not initialized")?;
@@ -463,6 +494,9 @@ pub fn register_shortcut(app: &AppHandle, binding: ShortcutBinding) -> Result<()
 
 /// Unregister a shortcut
 pub fn unregister_shortcut(app: &AppHandle, binding: ShortcutBinding) -> Result<(), String> {
+    if binding.current_binding.trim().is_empty() {
+        return Ok(());
+    }
     let state = app
         .try_state::<HandyKeysState>()
         .ok_or("HandyKeysState not initialized")?;

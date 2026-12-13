@@ -395,6 +395,21 @@ impl std::ops::DerefMut for SecretMap {
 /// its `get_default_settings()` value when missing from a stored settings
 /// object, so a partial store can never fail the whole load (#1619).
 /// Field-level defaults below take precedence where present.
+pub const POST_PROCESS_BINDING_IDS: [&str; 4] = [
+    "transcribe_with_post_process",
+    "transcribe_with_post_process_2",
+    "transcribe_with_post_process_3",
+    "transcribe_with_post_process_4",
+];
+
+pub fn is_post_process_binding(id: &str) -> bool {
+    POST_PROCESS_BINDING_IDS.contains(&id)
+}
+
+pub fn is_optional_post_process_binding(id: &str) -> bool {
+    POST_PROCESS_BINDING_IDS[1..].contains(&id)
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Type)]
 #[serde(default)]
 pub struct AppSettings {
@@ -497,10 +512,14 @@ pub struct AppSettings {
     pub post_process_prompts: Vec<LLMPrompt>,
     #[serde(default)]
     pub post_process_selected_prompt_id: Option<String>,
+    #[serde(default)]
+    pub post_process_slot_prompts: HashMap<String, String>,
     #[serde(default = "default_post_process_inject_dictionary")]
     pub post_process_inject_dictionary: bool,
     #[serde(default)]
     pub post_process_inject_digital_self: bool,
+    #[serde(default = "default_post_process_rewrite_selected_text")]
+    pub post_process_rewrite_selected_text: bool,
     #[serde(default)]
     pub mute_while_recording: bool,
     #[serde(default)]
@@ -822,6 +841,10 @@ fn default_post_process_inject_dictionary() -> bool {
     true
 }
 
+fn default_post_process_rewrite_selected_text() -> bool {
+    true
+}
+
 fn default_app_language() -> String {
     tauri_plugin_os::locale()
         .map(|l| l.replace('_', "-"))
@@ -1117,6 +1140,24 @@ pub fn get_default_settings() -> AppSettings {
             current_binding: default_post_process_shortcut.to_string(),
         },
     );
+    for (slot_num, slot_id) in [
+        (2, "transcribe_with_post_process_2"),
+        (3, "transcribe_with_post_process_3"),
+        (4, "transcribe_with_post_process_4"),
+    ] {
+        bindings.insert(
+            slot_id.to_string(),
+            ShortcutBinding {
+                id: slot_id.to_string(),
+                name: format!("Post-Processing Profile {slot_num}"),
+                description: format!(
+                    "Converts your speech into text and applies post-processing profile {slot_num}."
+                ),
+                default_binding: String::new(),
+                current_binding: String::new(),
+            },
+        );
+    }
     #[cfg(target_os = "windows")]
     let default_capture_shortcut = "ctrl+alt+m";
     #[cfg(target_os = "macos")]
@@ -1190,8 +1231,10 @@ pub fn get_default_settings() -> AppSettings {
         post_process_models: default_post_process_models(),
         post_process_prompts: default_post_process_prompts(),
         post_process_selected_prompt_id: None,
+        post_process_slot_prompts: HashMap::new(),
         post_process_inject_dictionary: default_post_process_inject_dictionary(),
         post_process_inject_digital_self: false,
+        post_process_rewrite_selected_text: default_post_process_rewrite_selected_text(),
         mute_while_recording: false,
         append_trailing_space: false,
         app_language: default_app_language(),
@@ -1268,6 +1311,33 @@ impl AppSettings {
         self.post_process_providers
             .iter_mut()
             .find(|provider| provider.id == provider_id)
+    }
+
+    /// Resolves the LLM prompt assigned to a given post-processing shortcut binding.
+    /// Falls back to `post_process_selected_prompt_id` (and then the first prompt)
+    /// when a slot has no explicit override or points to a deleted prompt.
+    pub fn prompt_for_post_process_binding(&self, binding_id: Option<&str>) -> Option<&LLMPrompt> {
+        if let Some(id) = binding_id {
+            if let Some(prompt_id) = self.post_process_slot_prompts.get(id) {
+                if let Some(prompt) = self
+                    .post_process_prompts
+                    .iter()
+                    .find(|p| &p.id == prompt_id)
+                {
+                    return Some(prompt);
+                }
+            }
+        }
+        if let Some(selected_id) = &self.post_process_selected_prompt_id {
+            if let Some(prompt) = self
+                .post_process_prompts
+                .iter()
+                .find(|p| &p.id == selected_id)
+            {
+                return Some(prompt);
+            }
+        }
+        self.post_process_prompts.first()
     }
 }
 
@@ -2323,5 +2393,41 @@ mod tests {
         ));
         assert!(!linux_self_update_possible(Some(BundleKind::Other), all));
         assert!(!linux_self_update_possible(None, all));
+    }
+
+    #[test]
+    fn post_process_slot_prompts_resolve_per_slot_with_fallback() {
+        let mut settings = get_default_settings();
+        settings.post_process_prompts.push(LLMPrompt {
+            id: "prompt_translate".to_string(),
+            name: "Translate".to_string(),
+            prompt: "Translate to English: ${output}".to_string(),
+        });
+        let first_id = settings.post_process_prompts[0].id.clone();
+        settings.post_process_selected_prompt_id = Some(first_id.clone());
+        settings.post_process_slot_prompts.insert(
+            "transcribe_with_post_process_2".to_string(),
+            "prompt_translate".to_string(),
+        );
+
+        assert_eq!(
+            settings
+                .prompt_for_post_process_binding(Some("transcribe_with_post_process"))
+                .map(|p| p.id.as_str()),
+            Some(first_id.as_str())
+        );
+        assert_eq!(
+            settings
+                .prompt_for_post_process_binding(Some("transcribe_with_post_process_2"))
+                .map(|p| p.id.as_str()),
+            Some("prompt_translate")
+        );
+        // Unmapped slot falls back to selected prompt.
+        assert_eq!(
+            settings
+                .prompt_for_post_process_binding(Some("transcribe_with_post_process_3"))
+                .map(|p| p.id.as_str()),
+            Some(first_id.as_str())
+        );
     }
 }

@@ -3,6 +3,9 @@ use crate::apple_intelligence;
 use crate::audio_feedback::{play_feedback_sound, play_feedback_sound_blocking, SoundType};
 use crate::audio_toolkit::VadPolicy;
 use crate::managers::audio::{recording_notice_code, AudioRecordingManager};
+use crate::managers::digital_self::{
+    current_active_app_name, DigitalSelfManager, VoiceCaptureMode,
+};
 use crate::managers::history::HistoryManager;
 use crate::managers::model::ModelManager;
 use crate::managers::transcription::policy::{live_decode, LiveDecode, ModelTraits};
@@ -134,6 +137,7 @@ pub trait ShortcutAction: Send + Sync {
 // Transcribe Action
 struct TranscribeAction {
     post_process: bool,
+    capture_only: bool,
 }
 
 /// Field name for structured output JSON schema
@@ -713,6 +717,8 @@ impl ShortcutAction for TranscribeAction {
         let rm = Arc::clone(&app.state::<Arc<AudioRecordingManager>>());
         let tm = Arc::clone(&app.state::<Arc<TranscriptionManager>>());
         let hm = Arc::clone(&app.state::<Arc<HistoryManager>>());
+        let dsm = Arc::clone(&app.state::<Arc<DigitalSelfManager>>());
+        let active_app = current_active_app_name();
 
         set_tray_state(app, TrayIconState::Transcribing);
         // Stop should give immediate visual feedback. Live streaming can keep
@@ -737,6 +743,7 @@ impl ShortcutAction for TranscribeAction {
 
         let binding_id = binding_id.to_string(); // Clone binding_id for the async task
         let post_process = self.post_process;
+        let capture_only = self.capture_only;
         let cancel_generation = rm.cancel_generation();
 
         tauri::async_runtime::spawn(async move {
@@ -857,6 +864,34 @@ impl ShortcutAction for TranscribeAction {
                                 return;
                             }
 
+                            let audio_duration_ms = ((sample_count as f64
+                                / crate::audio_toolkit::constants::WHISPER_SAMPLE_RATE as f64)
+                                * 1000.0)
+                                .round() as i64;
+                            let language_code = language.as_ref().and_then(|l| l.language.clone());
+                            let should_capture_digital_self =
+                                capture_only || get_settings(&ah).digital_self_auto_capture;
+
+                            if should_capture_digital_self {
+                                let mode = if capture_only {
+                                    VoiceCaptureMode::ThoughtCapture
+                                } else if post_process {
+                                    VoiceCaptureMode::PostProcess
+                                } else {
+                                    VoiceCaptureMode::Dictation
+                                };
+                                if let Err(err) = dsm.record_voice_log(
+                                    mode,
+                                    transcription.clone(),
+                                    processed.post_processed_text.clone(),
+                                    language_code,
+                                    active_app.clone(),
+                                    audio_duration_ms,
+                                ) {
+                                    error!("Failed to record Digital Self voice log: {}", err);
+                                }
+                            }
+
                             // Save to history if WAV was saved
                             if wav_saved {
                                 if let Err(err) = hm.save_entry(
@@ -869,6 +904,23 @@ impl ShortcutAction for TranscribeAction {
                                 ) {
                                     error!("Failed to save history entry: {}", err);
                                 }
+                            }
+
+                            if capture_only {
+                                if processed.final_text.trim().is_empty() {
+                                    finish_without_text(&ah, input_silent, sample_count, stop_time);
+                                } else {
+                                    notices::clear(&ah, NoticeSource::Dictation);
+                                    utils::hide_recording_overlay(&ah);
+                                    set_tray_state(&ah, TrayIconState::Idle);
+                                    emit_transcription_complete(
+                                        &ah,
+                                        TranscriptionOutcome::Typed,
+                                        sample_count,
+                                        stop_time,
+                                    );
+                                }
+                                return;
                             }
 
                             // The user's hook only changes what gets pasted;
@@ -1093,11 +1145,22 @@ pub static ACTION_MAP: Lazy<HashMap<String, Arc<dyn ShortcutAction>>> = Lazy::ne
         "transcribe".to_string(),
         Arc::new(TranscribeAction {
             post_process: false,
+            capture_only: false,
         }) as Arc<dyn ShortcutAction>,
     );
     map.insert(
         "transcribe_with_post_process".to_string(),
-        Arc::new(TranscribeAction { post_process: true }) as Arc<dyn ShortcutAction>,
+        Arc::new(TranscribeAction {
+            post_process: true,
+            capture_only: false,
+        }) as Arc<dyn ShortcutAction>,
+    );
+    map.insert(
+        "capture_thought".to_string(),
+        Arc::new(TranscribeAction {
+            post_process: false,
+            capture_only: true,
+        }) as Arc<dyn ShortcutAction>,
     );
     map.insert(
         "cancel".to_string(),

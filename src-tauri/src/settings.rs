@@ -572,6 +572,15 @@ pub struct AppSettings {
     /// `overlay_position` (position `none` → style `None`).
     #[serde(default = "default_overlay_style")]
     pub overlay_style: OverlayStyle,
+    /// Automatically log all voice transcriptions into the permanent Digital Self archive.
+    #[serde(default = "default_digital_self_auto_capture")]
+    pub digital_self_auto_capture: bool,
+    /// Optional custom directory for Digital Self Markdown files and database.
+    #[serde(default)]
+    pub digital_self_custom_dir: Option<String>,
+    /// System/instruction prompt used when synthesizing voice logs into the Digital Self profile.
+    #[serde(default = "default_digital_self_synthesis_prompt")]
+    pub digital_self_synthesis_prompt: String,
 }
 
 fn default_model() -> String {
@@ -605,7 +614,28 @@ fn default_autostart_enabled() -> bool {
 }
 
 fn default_update_checks_enabled() -> bool {
+    false
+}
+
+fn default_digital_self_auto_capture() -> bool {
     true
+}
+
+fn default_digital_self_synthesis_prompt() -> String {
+    "You are maintaining a living, evolving Digital Self profile for the user based on their spoken voice logs.\n\n\
+     Review the existing Digital Self profile and the new chronological voice logs (each with timestamp, mode, and active app context).\n\
+     Produce two clearly separated Markdown sections:\n\n\
+     ## 1. Digest\n\
+     Summarize the new voice logs: key thoughts, decisions, recurring questions, emotional tone, active projects, and concrete action items.\n\n\
+     ## 2. Updated Digital Self\n\
+     Merge enduring insights from the new logs into the existing Digital Self profile (keep existing valid facts, refine evolving beliefs/priorities, remove nothing important). Organize cleanly into:\n\
+     - Core Identity & Values\n\
+     - Current Focus & Projects\n\
+     - Thinking Style & Communication Tone\n\
+     - Recurring Interests, Habits & Preferences\n\
+     - Open Questions & Goals\n\n\
+     Write in the primary language used by the user in their logs (Korean if logs are mostly Korean). Be concise, authentic, and grounded strictly in what the user actually said."
+        .to_string()
 }
 
 fn default_show_whats_new_on_update() -> bool {
@@ -997,6 +1027,26 @@ pub fn get_default_settings() -> AppSettings {
             current_binding: default_post_process_shortcut.to_string(),
         },
     );
+    #[cfg(target_os = "windows")]
+    let default_capture_shortcut = "ctrl+alt+m";
+    #[cfg(target_os = "macos")]
+    let default_capture_shortcut = "ctrl+option+space";
+    #[cfg(target_os = "linux")]
+    let default_capture_shortcut = "super+alt+space";
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    let default_capture_shortcut = "alt+m";
+
+    bindings.insert(
+        "capture_thought".to_string(),
+        ShortcutBinding {
+            id: "capture_thought".to_string(),
+            name: "Capture Thought".to_string(),
+            description: "Records your speech directly into Voice Input History without pasting."
+                .to_string(),
+            default_binding: default_capture_shortcut.to_string(),
+            current_binding: default_capture_shortcut.to_string(),
+        },
+    );
     bindings.insert(
         "cancel".to_string(),
         ShortcutBinding {
@@ -1076,6 +1126,9 @@ pub fn get_default_settings() -> AppSettings {
         language_detection: LanguageDetectionMode::default(),
         language_detection_window_secs: default_language_detection_window_secs(),
         overlay_style: default_overlay_style(),
+        digital_self_auto_capture: default_digital_self_auto_capture(),
+        digital_self_custom_dir: None,
+        digital_self_synthesis_prompt: default_digital_self_synthesis_prompt(),
     }
 }
 

@@ -19,7 +19,8 @@
     "postProcessing": "후처리",
     "history": "히스토리",
     "debug": "디버그",
-    "about": "정보"
+    "about": "정보",
+    "digitalSelf": "디지털 자아"
   },
   "onboarding": {
     "customModelDescription": "공식 지원되지 않음",
@@ -348,6 +349,10 @@
           "transcribe_with_post_process": {
             "name": "후처리 단축키",
             "description": "선택 사항: 항상 AI 후처리를 적용하는 전용 단축키입니다."
+          },
+          "capture_thought": {
+            "name": "생각 캡처 단축키",
+            "description": "다른 앱에 붙여넣지 않고 말한 생각을 디지털 자아 영구 기록소에만 바로 저장합니다."
           }
         },
         "errors": {
@@ -899,6 +904,66 @@
           "description": "OpenAI의 Whisper 자동 음성 인식 모델의 고성능 추론",
           "details": "Handy는 빠르고 로컬 음성-텍스트 처리를 위해 ggml를 사용합니다. Georgi Gerganov와 기여자들의 놀라운 작업에 감사드립니다."
         }
+      }
+    },
+    "digitalSelf": {
+      "captureGroupTitle": "수집 및 저장 설정",
+      "autoCapture": {
+        "title": "모든 음성 입력 자동 수집",
+        "description": "생각 캡처 단축키뿐 아니라 일반 받아쓰기로 말한 모든 내용도 활성 앱 맥락과 함께 영구 아카이브에 저장합니다."
+      },
+      "storageDir": {
+        "title": "마크다운 & 아카이브 폴더",
+        "description": "일간 발화 로그(logs/YYYY-MM-DD.md), 요약, persona.md 파일이 저장됩니다. Obsidian 볼트 등 원하는 폴더로 바꿀 수 있습니다.",
+        "choose": "폴더 선택...",
+        "reset": "기본 폴더 사용",
+        "open": "폴더 열기"
+      },
+      "profileGroupTitle": "디지털 자아 프로필 (persona.md)",
+      "stats": {
+        "totalLogs": "누적 발화",
+        "pending": "미통합",
+        "totalWords": "단어 수",
+        "syntheses": "통합 횟수"
+      },
+      "synthesizing": "통합 중...",
+      "synthesizeButton": "미통합 기록 정리하기 ({{count}})",
+      "synthesisSuccess": "{{count}}개의 발화 기록을 디지털 자아에 통합했습니다.",
+      "copyPersona": "프로필 복사",
+      "copied": "복사됨!",
+      "customizePrompt": "통합 프롬프트",
+      "editPersona": "직접 편집",
+      "previewPersona": "미리보기",
+      "promptEditorLabel": "새 발화 기록을 분석해 persona.md에 통합할 때 사용하는 시스템 프롬프트",
+      "cancel": "취소",
+      "savePrompt": "프롬프트 저장",
+      "promptSaved": "통합 프롬프트가 저장되었습니다.",
+      "savePersona": "프로필 저장",
+      "personaSaved": "디지털 자아 프로필이 저장되었습니다.",
+      "emptyPersona": "아직 생성된 디지털 자아 프로필이 없습니다.",
+      "askGroupTitle": "내 디지털 자아에게 묻기",
+      "askPlaceholder": "과거에 내가 자주 했던 생각, 관심사, 결정 등을 물어보세요...",
+      "asking": "생각 중...",
+      "askButton": "질문",
+      "digestsGroupTitle": "최근 통합 요약",
+      "digestMeta": "발화 {{count}}건 · {{model}}",
+      "logsGroupTitle": "영구 음성 발화 기록",
+      "searchPlaceholder": "내용 또는 앱 이름으로 검색...",
+      "loading": "음성 기록 불러오는 중...",
+      "emptyLogs": "아직 저장된 음성 기록이 없습니다. 단축키로 말해보세요.",
+      "showingLogs": "총 {{count}}건의 기록 보관 중",
+      "loadMore": "더 보기",
+      "synthesizedBadge": "통합 완료",
+      "copyLog": "텍스트 복사",
+      "deleteLog": "기록 삭제",
+      "modes": {
+        "thoughtCapture": "생각 캡처",
+        "dictation": "일반 받아쓰기",
+        "postProcess": "AI 후처리"
+      },
+      "filters": {
+        "allModes": "전체 모드",
+        "pendingOnly": "미통합만 보기"
       }
     }
   },

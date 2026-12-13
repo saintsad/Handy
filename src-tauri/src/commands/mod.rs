@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod digital_self;
 pub mod history;
 pub mod models;
 pub mod transcription;

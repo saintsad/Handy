@@ -217,6 +217,12 @@ const settingUpdaters: {
     commands.changeLanguageDetectionSetting(value as LanguageDetectionMode),
   language_detection_window_secs: (value) =>
     commands.changeLanguageDetectionWindowSetting(value as number),
+  digital_self_auto_capture: (value) =>
+    commands.updateDigitalSelfAutoCapture(value as boolean),
+  digital_self_custom_dir: (value) =>
+    commands.updateDigitalSelfCustomDir(value as string | null),
+  digital_self_synthesis_prompt: (value) =>
+    commands.updateDigitalSelfSynthesisPrompt(value as string),
 };
 
 export const useSettingsStore = create<SettingsStore>()(

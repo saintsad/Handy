@@ -1028,6 +1028,86 @@ async updateRecordingRetentionPeriod(period: string) : Promise<Result<null, stri
     else return { status: "error", error: e  as any };
 }
 },
+async getDigitalSelfOverview() : Promise<Result<DigitalSelfOverview, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_digital_self_overview") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getVoiceLogs(query: string | null, mode: string | null, onlyPending: boolean, limit: number, offset: number) : Promise<Result<VoiceLogsPage, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_voice_logs", { query, mode, onlyPending, limit, offset }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async deleteVoiceLog(id: number) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("delete_voice_log", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async savePersonaMarkdown(content: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("save_persona_markdown", { content }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async synthesizeDigitalSelf() : Promise<Result<SynthesisRunResult, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("synthesize_digital_self") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async askDigitalSelf(question: string) : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("ask_digital_self", { question }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async openDigitalSelfDir() : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("open_digital_self_dir") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async updateDigitalSelfAutoCapture(enabled: boolean) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("update_digital_self_auto_capture", { enabled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async updateDigitalSelfCustomDir(dir: string | null) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("update_digital_self_custom_dir", { dir }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async updateDigitalSelfSynthesisPrompt(prompt: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("update_digital_self_synthesis_prompt", { prompt }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 /**
  * Checks if the Mac is a laptop by detecting battery presence
  * 
@@ -1064,6 +1144,7 @@ async dismissOverlayNotice() : Promise<void> {
 
 
 export const events = __makeEvents__<{
+digitalSelfUpdatePayload: DigitalSelfUpdatePayload,
 historyUpdatePayload: HistoryUpdatePayload,
 noticesChanged: NoticesChanged,
 recordingStateEvent: RecordingStateEvent,
@@ -1072,6 +1153,7 @@ streamTextEvent: StreamTextEvent,
 transcriptionCompleteEvent: TranscriptionCompleteEvent,
 transcriptionJob: TranscriptionJob
 }>({
+digitalSelfUpdatePayload: "digital-self-update-payload",
 historyUpdatePayload: "history-update-payload",
 noticesChanged: "notices-changed",
 recordingStateEvent: "recording-state-event",
@@ -1176,7 +1258,19 @@ language_detection_window_secs?: number;
  * not gated on this — that follows model capability. Migrated from the old
  * `overlay_position` (position `none` → style `None`).
  */
-overlay_style?: OverlayStyle }
+overlay_style?: OverlayStyle; 
+/**
+ * Automatically log all voice transcriptions into the permanent Digital Self archive.
+ */
+digital_self_auto_capture?: boolean; 
+/**
+ * Optional custom directory for Digital Self Markdown files and database.
+ */
+digital_self_custom_dir?: string | null; 
+/**
+ * System/instruction prompt used when synthesizing voice logs into the Digital Self profile.
+ */
+digital_self_synthesis_prompt?: string }
 export type AudioDevice = { index: string; name: string; is_default: boolean }
 export type AutoSubmitKey = "enter" | "ctrl_enter" | "cmd_enter"
 export type AutoUnavailableReason = 
@@ -1213,6 +1307,8 @@ export type ChineseScript =
 "traditional_hk"
 export type ClipboardHandling = "dont_modify" | "copy_to_clipboard"
 export type CustomSounds = { start: boolean; stop: boolean }
+export type DigitalSelfOverview = { total_logs: number; pending_logs: number; total_words: number; synthesis_count: number; last_synthesis_at: number | null; export_dir: string; persona_markdown: string; recent_syntheses: SynthesisEntry[] }
+export type DigitalSelfUpdatePayload = { action: "log_added"; entry: VoiceLogEntry } | { action: "log_deleted"; id: number } | { action: "synthesized"; synthesis_id: number } | { action: "persona_saved" }
 export type GpuDeviceOption = { id: string; name: string; total_vram_mb: number }
 export type HistoryEntry = { id: number; file_name: string; timestamp: number; saved: boolean; title: string; transcription_text: string; post_processed_text: string | null; post_process_prompt: string | null; post_process_requested: boolean; 
 /**
@@ -1505,6 +1601,8 @@ export type StreamTextEvent = { committed: string; tentative: string }
  * Semantic kind of "working" phase, used to localize the spinner label.
  */
 export type StreamWorkKind = "transcribing" | "polishing"
+export type SynthesisEntry = { id: number; created_at: number; local_date: string; log_count: number; provider_label: string; model_name: string; digest_markdown: string }
+export type SynthesisRunResult = { synthesis: SynthesisEntry; persona_markdown: string; remaining_pending: number }
 /**
  * UI appearance mode. `System` follows the OS `prefers-color-scheme`; `Light`
  * and `Dark` force one of the two palettes Handy already ships.
@@ -1554,6 +1652,9 @@ export type TranscriptionOutcome =
 "failed"
 export type TypingTool = "auto" | "wtype" | "kwtype" | "dotool" | "ydotool" | "xdotool"
 export type VadBackend = "silero" | "earshot"
+export type VoiceCaptureMode = "dictation" | "post_process" | "thought_capture"
+export type VoiceLogEntry = { id: number; timestamp: number; local_date: string; local_time: string; mode: VoiceCaptureMode; raw_text: string; processed_text: string | null; language: string | null; active_app: string | null; audio_duration_ms: number; word_count: number; synthesized: boolean; synthesis_id: number | null }
+export type VoiceLogsPage = { entries: VoiceLogEntry[]; total_count: number; has_more: boolean }
 export type WindowsMicrophonePermissionStatus = { supported: boolean; overall_access: PermissionAccess; device_access: PermissionAccess; app_access: PermissionAccess; desktop_app_access: PermissionAccess }
 
 /** tauri-specta globals **/

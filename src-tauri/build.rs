@@ -36,7 +36,68 @@ fn main() {
     // Must run after transcribe staging because that helper recreates transcribe-libs/.
     stage_vc_runtime_dlls();
 
-    tauri_build::build()
+    tauri_build::build();
+    sync_dev_resources_for_cargo_layout();
+}
+
+/// Cargo 1.100+ places build script `OUT_DIR` at `target/<profile>/build/<pkg>/<hash>/out`,
+/// which causes `tauri-build`'s 3-level ancestor lookup to copy `resources/` into
+/// `target/<profile>/build/resources/` instead of `target/<profile>/resources/`.
+/// Ensure `<profile>/resources` is populated so `tauri dev` / `cargo run` can resolve
+/// `BaseDirectory::Resource`.
+fn sync_dev_resources_for_cargo_layout() {
+    use std::path::{Path, PathBuf};
+
+    println!("cargo:rerun-if-changed=resources");
+    let Ok(out_dir) = std::env::var("OUT_DIR") else {
+        return;
+    };
+    let out_path = PathBuf::from(out_dir);
+    let Some(build_dir) = out_path
+        .ancestors()
+        .find(|p| p.file_name().is_some_and(|name| name == "build"))
+    else {
+        return;
+    };
+    let Some(profile_dir) = build_dir.parent() else {
+        return;
+    };
+
+    let src_resources = Path::new("resources");
+    if !src_resources.exists() {
+        return;
+    }
+
+    let dest_resources = profile_dir.join("resources");
+    if let Err(err) = copy_dir_recursive(src_resources, &dest_resources) {
+        println!(
+            "cargo:warning=Failed to sync dev resources to {}: {}",
+            dest_resources.display(),
+            err
+        );
+    }
+}
+
+fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+        if file_type.is_dir() {
+            copy_dir_recursive(&src_path, &dst_path)?;
+        } else {
+            let should_copy = match (std::fs::metadata(&src_path), std::fs::metadata(&dst_path)) {
+                (Ok(s), Ok(d)) => s.len() != d.len() || s.modified().ok() > d.modified().ok(),
+                _ => true,
+            };
+            if should_copy {
+                std::fs::copy(&src_path, &dst_path)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Link clang's compiler runtime, which provides `__isPlatformVersionAtLeast`.

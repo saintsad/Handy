@@ -19,7 +19,8 @@
     "postProcessing": "עיבוד משלים",
     "history": "היסטוריה",
     "debug": "ניפוי שגיאות",
-    "about": "אודות"
+    "about": "אודות",
+    "digitalSelf": "Digital Self"
   },
   "onboarding": {
     "customModelDescription": "לא נתמך באופן רשמי",
@@ -348,6 +349,10 @@
           "transcribe_with_post_process": {
             "name": "קיצור לעיבוד משלים",
             "description": "אופציונלי: קיצור מקשים ייעודי שתמיד מפעיל עיבוד AI על התמלול."
+          },
+          "capture_thought": {
+            "name": "Capture Thought Shortcut",
+            "description": "Record speech straight into your permanent Digital Self archive without pasting into any app."
           }
         },
         "errors": {
@@ -899,6 +904,66 @@
           "description": "הסקה מהירה לביצועים גבוהים עבור מודל זיהוי הדיבור Whisper של OpenAI",
           "details": "Handy משתמש ב-ggml לתמלול מהיר ומקומי. תודה לעבודה המדהימה של Georgi Gerganov וכל התורמים."
         }
+      }
+    },
+    "digitalSelf": {
+      "captureGroupTitle": "Capture & Storage",
+      "autoCapture": {
+        "title": "Auto-Capture All Voice Inputs",
+        "description": "Permanently save every spoken dictation (not only Thought Capture) to your Digital Self archive with timestamp and active app context."
+      },
+      "storageDir": {
+        "title": "Markdown & Archive Folder",
+        "description": "Daily Markdown logs (logs/YYYY-MM-DD.md), digests, and persona.md are stored here. You can point this to an Obsidian vault or custom folder.",
+        "choose": "Choose Folder...",
+        "reset": "Use Default",
+        "open": "Open Folder"
+      },
+      "profileGroupTitle": "Digital Self Profile",
+      "stats": {
+        "totalLogs": "Total Logs",
+        "pending": "Pending",
+        "totalWords": "Words",
+        "syntheses": "Syntheses"
+      },
+      "synthesizing": "Synthesizing...",
+      "synthesizeButton": "Synthesize Pending ({{count}})",
+      "synthesisSuccess": "Synthesized {{count}} voice logs into Digital Self.",
+      "copyPersona": "Copy Profile",
+      "copied": "Copied!",
+      "customizePrompt": "Synthesis Prompt",
+      "editPersona": "Edit Markdown",
+      "previewPersona": "Preview",
+      "promptEditorLabel": "System prompt used when integrating new voice logs into persona.md",
+      "cancel": "Cancel",
+      "savePrompt": "Save Prompt",
+      "promptSaved": "Synthesis prompt saved.",
+      "savePersona": "Save Profile",
+      "personaSaved": "Digital Self profile saved.",
+      "emptyPersona": "No Digital Self profile yet.",
+      "askGroupTitle": "Ask Your Digital Self",
+      "askPlaceholder": "Ask about your past thoughts, recurring ideas, or patterns...",
+      "asking": "Thinking...",
+      "askButton": "Ask",
+      "digestsGroupTitle": "Recent Synthesis Digests",
+      "digestMeta": "{{count}} logs · {{model}}",
+      "logsGroupTitle": "Permanent Voice Logs",
+      "searchPlaceholder": "Search transcripts or app names...",
+      "loading": "Loading voice logs...",
+      "emptyLogs": "No voice logs recorded yet. Speak with a shortcut to begin.",
+      "showingLogs": "{{count}} logs stored",
+      "loadMore": "Load More",
+      "synthesizedBadge": "Synthesized",
+      "copyLog": "Copy log text",
+      "deleteLog": "Delete log",
+      "modes": {
+        "thoughtCapture": "Thought Capture",
+        "dictation": "Dictation",
+        "postProcess": "Post-Process"
+      },
+      "filters": {
+        "allModes": "All Modes",
+        "pendingOnly": "Pending Only"
       }
     }
   },

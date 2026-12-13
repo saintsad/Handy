@@ -47,6 +47,7 @@ pub use utils::{disable_gamescope_wsi_layer, gamescope_wsi_disabled_by_handy};
 
 use env_filter::Builder as EnvFilterBuilder;
 use managers::audio::AudioRecordingManager;
+use managers::dictionary::DictionaryManager;
 use managers::digital_self::DigitalSelfManager;
 use managers::history::HistoryManager;
 use managers::model::ModelManager;
@@ -217,6 +218,9 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     let digital_self_manager = Arc::new(
         DigitalSelfManager::new(app_handle).expect("Failed to initialize digital self manager"),
     );
+    let dictionary_manager = Arc::new(
+        DictionaryManager::new(app_handle).expect("Failed to initialize dictionary manager"),
+    );
 
     // Add managers to Tauri's managed state
     app_handle.manage(recording_manager.clone());
@@ -224,6 +228,7 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     app_handle.manage(transcription_manager.clone());
     app_handle.manage(history_manager.clone());
     app_handle.manage(digital_self_manager.clone());
+    app_handle.manage(dictionary_manager.clone());
     app_handle.manage(tray::TrayState::new());
     app_handle.manage(TranscriptionJobManager::new(app_handle));
 
@@ -851,9 +856,14 @@ pub fn run(cli_args: CliArgs) {
                     TranscriptionManager::new(&app_handle, model_manager.clone())
                         .expect("Failed to initialize transcription manager"),
                 );
+                let dictionary_manager = Arc::new(
+                    DictionaryManager::new(&app_handle)
+                        .expect("Failed to initialize dictionary manager"),
+                );
                 managers::transcription::report_compute_devices(&transcription_manager);
                 app_handle.manage(model_manager);
                 app_handle.manage(transcription_manager);
+                app_handle.manage(dictionary_manager);
 
                 let handle = app_handle.clone();
                 let args = cli_args.clone();
@@ -1116,6 +1126,8 @@ fn build_specta_builder() -> Builder<tauri::Wry> {
             shortcut::change_auto_submit_setting,
             shortcut::change_auto_submit_key_setting,
             shortcut::change_post_process_enabled_setting,
+            shortcut::change_post_process_inject_dictionary_setting,
+            shortcut::change_post_process_inject_digital_self_setting,
             shortcut::change_experimental_enabled_setting,
             shortcut::change_post_process_base_url_setting,
             shortcut::change_post_process_api_format_setting,
@@ -1210,6 +1222,8 @@ fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::history::toggle_history_entry_saved,
             commands::history::get_audio_file_path,
             commands::history::delete_history_entry,
+            commands::history::update_history_entry_text,
+            commands::history::restore_history_entry_original_text,
             commands::history::retry_history_entry_transcription,
             commands::history::cancel_history_entry_transcription,
             commands::history::transcribe_file,
@@ -1233,6 +1247,14 @@ fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::digital_self::update_digital_self_ranking_weights,
             commands::digital_self::backfill_digital_self_memories,
             commands::digital_self::search_digital_self_memories,
+            commands::dictionary::get_dictionary_entries,
+            commands::dictionary::add_dictionary_entry,
+            commands::dictionary::update_dictionary_entry,
+            commands::dictionary::delete_dictionary_entry,
+            commands::dictionary::export_dictionary_json,
+            commands::dictionary::import_dictionary_json,
+            commands::dictionary::get_dictionary_file_path,
+            commands::dictionary::open_dictionary_file,
             helpers::clamshell::is_laptop,
             notices::get_active_notices,
             notices::dismiss_notice,
@@ -1241,6 +1263,7 @@ fn build_specta_builder() -> Builder<tauri::Wry> {
         .events(collect_events![
             managers::history::HistoryUpdatePayload,
             managers::digital_self::DigitalSelfUpdatePayload,
+            managers::dictionary::DictionaryUpdatePayload,
             managers::transcription_jobs::TranscriptionJob,
             managers::transcription::StreamTextEvent,
             managers::transcription::StreamPhaseEvent,

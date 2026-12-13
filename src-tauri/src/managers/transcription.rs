@@ -13,6 +13,7 @@ use crate::language_detection::{
     IdentifyError, LanguageDecision, LanguageDetector, LanguageSource, Plan,
 };
 use crate::managers::audio::{create_smoothed_detector, AudioRecordingManager};
+use crate::managers::dictionary::DictionaryManager;
 use crate::managers::model::ModelManager;
 use crate::notices::{self, Notice, NoticeCode, NoticeSource};
 use crate::overlay;
@@ -1024,7 +1025,9 @@ impl TranscriptionManager {
         let language = outcome
             .setup
             .spoken_language(outcome.model_detected_language.as_deref());
-        let final_result = finish_text(outcome, &settings);
+        let dictionary = self.app_handle.try_state::<Arc<DictionaryManager>>();
+        let final_result =
+            finish_text_with_dictionary(outcome, &settings, dictionary.as_deref().map(Arc::as_ref));
 
         let translation_note = if settings.translate_to_english {
             " (translated)"
@@ -1260,7 +1263,11 @@ struct RunOutcome {
 
 /// One transcription's final text: its output language resolved, then
 /// post-processed.
-fn finish_text(outcome: RunOutcome, settings: &AppSettings) -> String {
+fn finish_text_with_dictionary(
+    outcome: RunOutcome,
+    settings: &AppSettings,
+    dictionary: Option<&DictionaryManager>,
+) -> String {
     let RunOutcome {
         setup,
         text,
@@ -1269,12 +1276,13 @@ fn finish_text(outcome: RunOutcome, settings: &AppSettings) -> String {
     let output_language = setup.output_language(settings, model_detected_language);
     debug!("Output language evidence: {:?}", output_language);
     // Skip fuzzy correction if the model already got the custom words.
-    post_process_transcription_text(
+    post_process_transcription_text_with_dictionary(
         text,
         settings,
         setup.custom_words_prompted(),
         &output_language,
         &setup.languages,
+        dictionary,
     )
 }
 
@@ -1686,12 +1694,31 @@ fn transcribe_cpp_run_plan(
     }
 }
 
+#[cfg(test)]
 fn post_process_transcription_text(
     raw: String,
     settings: &AppSettings,
     custom_words_already_prompted: bool,
     output_language: &OutputLanguageEvidence,
     supported_languages: &[String],
+) -> String {
+    post_process_transcription_text_with_dictionary(
+        raw,
+        settings,
+        custom_words_already_prompted,
+        output_language,
+        supported_languages,
+        None,
+    )
+}
+
+fn post_process_transcription_text_with_dictionary(
+    raw: String,
+    settings: &AppSettings,
+    custom_words_already_prompted: bool,
+    output_language: &OutputLanguageEvidence,
+    supported_languages: &[String],
+    dictionary: Option<&DictionaryManager>,
 ) -> String {
     fail_open_text_transform(raw, |raw| {
         // Last-resort language evidence: confidence-gated detection from the
@@ -1729,6 +1756,11 @@ fn post_process_transcription_text(
             )
         } else {
             raw
+        };
+
+        let corrected = match dictionary {
+            Some(dict) => dict.apply_corrections(&corrected),
+            None => corrected,
         };
 
         let without_fillers = remove_filler_words(

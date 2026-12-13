@@ -3,6 +3,7 @@ use crate::apple_intelligence;
 use crate::audio_feedback::{play_feedback_sound, play_feedback_sound_blocking, SoundType};
 use crate::audio_toolkit::VadPolicy;
 use crate::managers::audio::{recording_notice_code, AudioRecordingManager};
+use crate::managers::dictionary::{select_relevant_custom_words, DictionaryManager};
 use crate::managers::digital_self::{
     current_active_app_name, DigitalSelfManager, VoiceCaptureMode,
 };
@@ -161,10 +162,124 @@ fn strip_think_block(s: &str) -> &str {
     s
 }
 
-/// Build a system prompt from the user's prompt template.
+/// Build a system prompt from the user's prompt template, optionally appending
+/// dynamically retrieved personal dictionary glossary & Digital Self context.
 /// Removes `${output}` placeholder since the transcription is sent as the user message.
-fn build_system_prompt(prompt_template: &str) -> String {
-    prompt_template.replace("${output}", "").trim().to_string()
+fn build_system_prompt(prompt_template: &str, extra_context: Option<&str>) -> String {
+    let base = prompt_template.replace("${output}", "").trim().to_string();
+    match extra_context.map(str::trim).filter(|c| !c.is_empty()) {
+        Some(ctx) if !base.is_empty() => format!("{base}\n\n{ctx}"),
+        Some(ctx) => ctx.to_string(),
+        None => base,
+    }
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars();
+    let collected: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{collected}…")
+    } else {
+        collected
+    }
+}
+
+async fn build_post_process_context(
+    app: &AppHandle,
+    settings: &AppSettings,
+    transcription: &str,
+) -> Option<String> {
+    let mut sections: Vec<String> = Vec::new();
+
+    if settings.post_process_inject_dictionary {
+        let mut glossary_lines: Vec<String> = Vec::new();
+        if let Some(dict) = app.try_state::<Arc<DictionaryManager>>() {
+            for entry in dict.relevant_entries_for_text(transcription, 15) {
+                match entry
+                    .notes
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                {
+                    Some(notes) => glossary_lines.push(format!(
+                        "- \"{}\" -> \"{}\" ({})",
+                        entry.wrong, entry.correct, notes
+                    )),
+                    None => glossary_lines
+                        .push(format!("- \"{}\" -> \"{}\"", entry.wrong, entry.correct)),
+                }
+            }
+        }
+        let relevant_custom =
+            select_relevant_custom_words(transcription, &settings.custom_words, 10);
+        if !relevant_custom.is_empty() {
+            glossary_lines.push(format!(
+                "- Preferred spellings: {}",
+                relevant_custom.join(", ")
+            ));
+        }
+        if !glossary_lines.is_empty() {
+            sections.push(format!(
+                "Relevant Personal Glossary (prefer these spellings/replacements when matching the intended meaning):\n{}",
+                glossary_lines.join("\n")
+            ));
+        }
+    }
+
+    if settings.post_process_inject_digital_self {
+        let mut ds_lines: Vec<String> = Vec::new();
+        if let Some(active_app) = current_active_app_name() {
+            ds_lines.push(format!("- Active application: {active_app}"));
+        }
+        if let Some(ds) = app.try_state::<Arc<DigitalSelfManager>>() {
+            if let Ok(persona) = ds.read_persona_markdown() {
+                let trimmed = persona.trim();
+                if !trimmed.is_empty() {
+                    ds_lines.push(format!(
+                        "- User profile summary:\n{}",
+                        truncate_chars(trimmed, 1200)
+                    ));
+                }
+            }
+            if let Ok(Ok(memories)) = tokio::time::timeout(
+                Duration::from_millis(2500),
+                ds.search_memories(transcription, 5),
+            )
+            .await
+            {
+                let memory_items: Vec<String> = memories
+                    .into_iter()
+                    .filter(|m| m.final_score > 0.15)
+                    .map(|m| {
+                        let summary = m.fragment.summary.trim();
+                        if m.fragment.keywords.is_empty() {
+                            format!("  * {summary}")
+                        } else {
+                            format!("  * {} [{}]", summary, m.fragment.keywords.join(", "))
+                        }
+                    })
+                    .collect();
+                if !memory_items.is_empty() {
+                    ds_lines.push(format!(
+                        "- Relevant personal memories/terms:\n{}",
+                        memory_items.join("\n")
+                    ));
+                }
+            }
+        }
+        if !ds_lines.is_empty() {
+            sections.push(format!(
+                "User Context (use only to disambiguate names, jargon, and tone; do not invent extra content):\n{}",
+                ds_lines.join("\n")
+            ));
+        }
+    }
+
+    if sections.is_empty() {
+        None
+    } else {
+        Some(sections.join("\n\n"))
+    }
 }
 
 /// Returns `true` when a transcription has no meaningful content to
@@ -222,9 +337,18 @@ enum PostProcessOutcome {
     Failed,
 }
 
+#[cfg(test)]
 async fn post_process_transcription(
     settings: &AppSettings,
     transcription: &str,
+) -> PostProcessOutcome {
+    post_process_transcription_with_context(settings, transcription, None).await
+}
+
+async fn post_process_transcription_with_context(
+    settings: &AppSettings,
+    transcription: &str,
+    extra_context: Option<&str>,
 ) -> PostProcessOutcome {
     if is_blank_transcription(transcription) {
         debug!("Post-processing skipped because the transcription is empty");
@@ -300,7 +424,7 @@ async fn post_process_transcription(
     if provider.supports_structured_output {
         debug!("Using structured outputs for provider '{}'", provider.id);
 
-        let system_prompt = build_system_prompt(&prompt);
+        let system_prompt = build_system_prompt(&prompt, extra_context);
         let user_content = transcription.to_string();
 
         // Handle Apple Intelligence separately since it uses native Swift APIs
@@ -415,7 +539,11 @@ async fn post_process_transcription(
     }
 
     // Legacy mode: Replace ${output} variable in the prompt with the actual text
-    let processed_prompt = prompt.replace("${output}", transcription);
+    let base_prompt = prompt.replace("${output}", transcription);
+    let processed_prompt = match extra_context.map(str::trim).filter(|c| !c.is_empty()) {
+        Some(ctx) => format!("{ctx}\n\n{base_prompt}"),
+        None => base_prompt,
+    };
     debug!("Processed prompt length: {} chars", processed_prompt.len());
 
     match crate::llm_client::send_chat_completion(
@@ -471,10 +599,15 @@ pub(crate) async fn process_transcription_output(
     let mut post_process_failed = false;
 
     if post_process {
+        let extra_context = build_post_process_context(app, &settings, &final_text).await;
         // A reply that's blank once cleaned is no better than none.
         let outcome = match tokio::time::timeout(
             POST_PROCESS_TIMEOUT,
-            post_process_transcription(&settings, &final_text),
+            post_process_transcription_with_context(
+                &settings,
+                &final_text,
+                extra_context.as_deref(),
+            ),
         )
         .await
         {
@@ -1221,9 +1354,9 @@ pub static ACTION_MAP: Lazy<HashMap<String, Arc<dyn ShortcutAction>>> = Lazy::ne
 #[cfg(test)]
 mod tests {
     use super::{
-        complete_unless_cancelled, is_blank_transcription, non_blank_post_processed_text,
-        post_process_transcription, should_use_streaming_overlay, strip_invisible_chars,
-        strip_think_block, PostProcessOutcome,
+        build_system_prompt, complete_unless_cancelled, is_blank_transcription,
+        non_blank_post_processed_text, post_process_transcription, should_use_streaming_overlay,
+        strip_invisible_chars, strip_think_block, PostProcessOutcome,
     };
     use crate::settings::{get_default_settings, AppSettings, OverlayStyle};
     use std::future;
@@ -1411,5 +1544,17 @@ mod tests {
         assert!(!should_use_streaming_overlay(OverlayStyle::Live, false));
         assert!(!should_use_streaming_overlay(OverlayStyle::Minimal, true));
         assert!(!should_use_streaming_overlay(OverlayStyle::None, true));
+    }
+
+    #[test]
+    fn system_prompt_appends_extra_context_cleanly() {
+        let prompt = build_system_prompt(
+            "Fix typos: ${output}",
+            Some("Relevant Personal Glossary:\n- \"우타\" -> \"오타\""),
+        );
+        assert!(prompt.starts_with("Fix typos:"));
+        assert!(!prompt.contains("${output}"));
+        assert!(prompt.contains("Relevant Personal Glossary:"));
+        assert!(prompt.contains("\"우타\" -> \"오타\""));
     }
 }

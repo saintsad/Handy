@@ -497,6 +497,10 @@ pub struct AppSettings {
     pub post_process_prompts: Vec<LLMPrompt>,
     #[serde(default)]
     pub post_process_selected_prompt_id: Option<String>,
+    #[serde(default = "default_post_process_inject_dictionary")]
+    pub post_process_inject_dictionary: bool,
+    #[serde(default)]
+    pub post_process_inject_digital_self: bool,
     #[serde(default)]
     pub mute_while_recording: bool,
     #[serde(default)]
@@ -812,6 +816,10 @@ fn default_theme() -> Theme {
 
 fn default_post_process_enabled() -> bool {
     false
+}
+
+fn default_post_process_inject_dictionary() -> bool {
+    true
 }
 
 fn default_app_language() -> String {
@@ -1182,6 +1190,8 @@ pub fn get_default_settings() -> AppSettings {
         post_process_models: default_post_process_models(),
         post_process_prompts: default_post_process_prompts(),
         post_process_selected_prompt_id: None,
+        post_process_inject_dictionary: default_post_process_inject_dictionary(),
+        post_process_inject_digital_self: false,
         mute_while_recording: false,
         append_trailing_space: false,
         app_language: default_app_language(),

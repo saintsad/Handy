@@ -639,6 +639,38 @@
         "title": "Pending History Retention",
         "description": "Voice logs accumulate without limits until synthesized into your Digital Self. Once safely integrated, temporary inbox items are automatically cleared.",
         "badge": "Unlimited until synced"
+      },
+      "correctionDictionary": {
+        "title": "Correction Dictionary",
+        "description": "Automatically replace recurring misrecognitions (wrong -> right) in transcriptions. Supports Korean Hangul Jamo fuzzy matching with particle preservation, exact matching, and regex.",
+        "count": "{{count}} rule(s)",
+        "openFile": "Open File",
+        "export": "Export",
+        "import": "Import",
+        "importPlaceholder": "Paste exported dictionary JSON or an array of { \"wrong\": \"...\", \"correct\": \"...\" } rules",
+        "importConfirm": "Import Rules",
+        "importSuccess": "Imported {{added}} added, {{updated}} updated",
+        "exportCopied": "Dictionary JSON copied to clipboard",
+        "exportFailed": "Failed to copy dictionary JSON",
+        "wrongPlaceholder": "Misrecognized (e.g. 우타)",
+        "correctPlaceholder": "Correct (e.g. 오타)",
+        "notesPlaceholder": "Optional note or domain context (used for reference & LLM context)",
+        "searchPlaceholder": "Filter rules...",
+        "add": "Add",
+        "edit": "Edit",
+        "save": "Save",
+        "cancel": "Cancel",
+        "delete": "Delete",
+        "toggle": "Toggle rule for {{wrong}}",
+        "loading": "Loading dictionary...",
+        "empty": "No correction rules yet. Add common typos or terms above.",
+        "noMatches": "No rules match your filter.",
+        "hits": "{{count}} hits",
+        "modes": {
+          "jamoFuzzy": "Jamo Fuzzy",
+          "exact": "Exact",
+          "regex": "Regex"
+        }
       }
     },
     "postProcessing": {
@@ -702,6 +734,17 @@
         "cancel": "Չեղարկել",
         "selectToEdit": "Վերևում ընտրեք հրահանգ՝ դրա մանրամասները դիտելու և խմբագրելու համար։",
         "createFirst": "Վերևում սեղմեք «Ստեղծել նոր հրահանգ»՝ հետմշակման ձեր առաջին հրահանգը ստեղծելու համար։"
+      },
+      "context": {
+        "title": "Adaptive Context",
+        "injectDictionary": {
+          "title": "Inject Relevant Glossary & Dictionary",
+          "description": "Automatically selects relevant correction dictionary rules and custom words for each transcript and adds them to the LLM post-processing prompt."
+        },
+        "injectDigitalSelf": {
+          "title": "Inject Digital Self & Active App Context",
+          "description": "Includes your Digital Self persona summary, relevant memory fragments, and the currently active app name to improve disambiguation and translation."
+        }
       }
     },
     "history": {
@@ -730,7 +773,15 @@
       "showMore": "Ցույց տալ ավելին",
       "showLess": "Ցույց տալ ավելի քիչ",
       "dropTitle": "Բաց թողեք՝ տառադարձելու համար",
-      "dropDescription": "Այն կհայտնվի Պատմությունում։"
+      "dropDescription": "Այն կհայտնվի Պատմությունում։",
+      "edit": "Edit transcription",
+      "editedBadge": "Edited",
+      "restoreOriginal": "Restore original transcription",
+      "editHint": "Cmd/Ctrl+Enter to save, Esc to cancel",
+      "saveEdit": "Save",
+      "cancelEdit": "Cancel",
+      "learnCandidatesLabel": "Add to dictionary:",
+      "learnedRuleToast": "Added \"{{wrong}} → {{correct}}\" to dictionary"
     },
     "debug": {
       "title": "Վրիպազերծում",

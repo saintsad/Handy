@@ -3,16 +3,19 @@
 
 use anyhow::Result;
 use log::{debug, info, warn};
+use std::sync::Arc;
 use std::time::Instant;
+use tauri::Manager;
 use transcribe_cpp::Transcript;
 
 use super::{
-    agreed_language, engine_error, post_process_transcription_text, real_time_factor, BatchContext,
-    Transcription, TranscriptionManager,
+    agreed_language, engine_error, post_process_transcription_text_with_dictionary,
+    real_time_factor, BatchContext, Transcription, TranscriptionManager,
 };
 use crate::audio_toolkit::chunking::Chunker;
 use crate::engine_supervisor::EngineError;
 use crate::managers::audio::create_detector;
+use crate::managers::dictionary::DictionaryManager;
 
 /// Tries per chunk when a dictation's cancel interrupts it.
 const MAX_CHUNK_ATTEMPTS: usize = 3;
@@ -105,17 +108,19 @@ impl TranscriptionManager {
         }
 
         debug!("Transcribed {} chunks in the background", transcripts.len());
+        let dictionary = self.app_handle.try_state::<Arc<DictionaryManager>>();
         let language = setup.spoken_language(agreed_language(&transcripts).as_deref());
         let paragraphs: Vec<String> = transcripts
             .into_iter()
             .map(|t| {
                 let output_language = setup.output_language(&settings, t.language);
-                post_process_transcription_text(
+                post_process_transcription_text_with_dictionary(
                     t.text,
                     &settings,
                     setup.custom_words_prompted(),
                     &output_language,
                     &setup.languages,
+                    dictionary.as_deref().map(Arc::as_ref),
                 )
             })
             .filter(|p| !p.trim().is_empty())

@@ -13,9 +13,12 @@ import {
   FileAudio,
   FilePlus,
   FolderOpen,
+  Pencil,
+  Plus,
   RotateCcw,
   Star,
   Trash2,
+  Undo2,
   X,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -23,6 +26,7 @@ import { notify } from "@/stores/noticeStore";
 import {
   commands,
   events,
+  type CorrectionCandidate,
   type HistoryEntry,
   type HistoryUpdatePayload,
 } from "@/bindings";
@@ -33,7 +37,9 @@ import {
 } from "@/stores/transcriptionJobsStore";
 import { formatDateTime } from "@/utils/dateFormat";
 import { AudioPlayer, AudioPlayerGroup } from "../../ui/AudioPlayer";
+import Badge from "../../ui/Badge";
 import { Button } from "../../ui/Button";
+import { Textarea } from "../../ui/Textarea";
 import { copyToClipboard } from "./clipboard";
 import {
   pickAndTranscribeFiles,
@@ -403,6 +409,13 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
   const [cancelling, setCancelling] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [overflows, setOverflows] = useState(false);
+  const [isEditing, setIsEditing] = useState(false);
+  const [editDraft, setEditDraft] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [candidates, setCandidates] = useState<CorrectionCandidate[]>([]);
+  const [addedCandidateKeys, setAddedCandidateKeys] = useState<Set<string>>(
+    () => new Set(),
+  );
   const textRef = useRef<HTMLParagraphElement>(null);
 
   // Queued or being transcribed in the background.
@@ -453,6 +466,73 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
     }
   };
 
+  const handleStartEdit = () => {
+    setEditDraft(entry.transcription_text);
+    setIsEditing(true);
+  };
+
+  const handleCancelEdit = () => {
+    setIsEditing(false);
+    setEditDraft("");
+  };
+
+  const handleSaveEdit = async () => {
+    const trimmed = editDraft.trim();
+    if (!trimmed || savingEdit) return;
+    if (trimmed === entry.transcription_text.trim()) {
+      setIsEditing(false);
+      return;
+    }
+
+    setSavingEdit(true);
+    try {
+      const res = await commands.updateHistoryEntryText(entry.id, trimmed);
+      if (res.status === "ok") {
+        setIsEditing(false);
+        setCandidates(res.data.candidates);
+        setAddedCandidateKeys(new Set());
+      } else {
+        notify({ title: res.error });
+      }
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleRestoreOriginal = async () => {
+    const res = await commands.restoreHistoryEntryOriginalText(entry.id);
+    if (res.status === "ok") {
+      setCandidates([]);
+      setIsEditing(false);
+    } else {
+      notify({ title: res.error });
+    }
+  };
+
+  const handleAddCandidate = async (candidate: CorrectionCandidate) => {
+    const key = `${candidate.wrong}::${candidate.correct}`;
+    const res = await commands.addDictionaryEntry({
+      wrong: candidate.wrong,
+      correct: candidate.correct,
+      match_mode: candidate.suggested_mode,
+      case_sensitive: false,
+      enabled: true,
+      source: "history_edit",
+      notes: null,
+    });
+    if (res.status === "ok") {
+      setAddedCandidateKeys((prev) => new Set(prev).add(key));
+      notify({
+        title: t("settings.history.learnedRuleToast", {
+          wrong: candidate.wrong,
+          correct: candidate.correct,
+        }),
+      });
+    } else {
+      notify({ title: res.error });
+    }
+  };
+
   const formattedDate = formatDateTime(String(entry.timestamp), i18n.language);
 
   let progressText = t("settings.history.transcribing");
@@ -469,6 +549,11 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
       <div className="flex justify-between items-center gap-3">
         <div className="flex items-center gap-2 min-w-0">
           <p className="text-sm font-medium shrink-0">{formattedDate}</p>
+          {entry.original_transcription_text && (
+            <Badge variant="secondary" className="px-2 py-0.5 shrink-0">
+              {t("settings.history.editedBadge")}
+            </Badge>
+          )}
           {entry.source_name && (
             <span
               className="flex items-center gap-1 min-w-0 text-sm text-ink-3"
@@ -491,6 +576,23 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
               <Copy width={16} height={16} />
             )}
           </IconButton>
+          {hasTranscription && !retrying && (
+            <IconButton
+              onClick={handleStartEdit}
+              active={isEditing}
+              title={t("settings.history.edit")}
+            >
+              <Pencil width={16} height={16} />
+            </IconButton>
+          )}
+          {entry.original_transcription_text && !retrying && (
+            <IconButton
+              onClick={() => void handleRestoreOriginal()}
+              title={t("settings.history.restoreOriginal")}
+            >
+              <Undo2 width={16} height={16} />
+            </IconButton>
+          )}
           <IconButton
             onClick={onToggleSaved}
             active={entry.saved}
@@ -534,49 +636,131 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
         </div>
       </div>
 
-      <div className="flex flex-col items-start gap-1 pb-2">
-        <p
-          ref={textRef}
-          className={`italic text-sm w-full ${
-            retrying
-              ? ""
-              : hasTranscription
-                ? "text-text select-text cursor-text whitespace-pre-wrap break-words"
-                : "text-ink-3"
-          }`}
-          style={
-            retrying
-              ? TRANSCRIBE_PULSE
-              : folded
-                ? {
-                    display: "-webkit-box",
-                    WebkitLineClamp: FOLDED_LINES,
-                    WebkitBoxOrient: "vertical",
-                    overflow: "hidden",
-                  }
-                : undefined
-          }
-        >
-          {retrying && <TranscribePulseKeyframes />}
-          {retrying
-            ? progressText
-            : hasTranscription
-              ? entry.transcription_text
-              : entry.source_name
-                ? // Cancelled, interrupted by a quit, or failed.
-                  t("settings.history.notTranscribed")
-                : t("settings.history.transcriptionFailed")}
-        </p>
-        {hasTranscription && !retrying && (expanded || overflows) && (
-          <button
-            type="button"
-            onClick={() => setExpanded(!expanded)}
-            className="text-xs font-medium text-ink-3 hover:text-logo-primary cursor-pointer"
-          >
-            {expanded
-              ? t("settings.history.showLess")
-              : t("settings.history.showMore")}
-          </button>
+      <div className="flex flex-col items-start gap-2 pb-2">
+        {isEditing ? (
+          <div className="w-full space-y-2">
+            <Textarea
+              value={editDraft}
+              onChange={(e) => setEditDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                  e.preventDefault();
+                  void handleSaveEdit();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  handleCancelEdit();
+                }
+              }}
+              rows={3}
+              className="w-full text-sm"
+              disabled={savingEdit}
+              autoFocus
+            />
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs text-ink-3">
+                {t("settings.history.editHint")}
+              </span>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={handleCancelEdit}
+                  disabled={savingEdit}
+                >
+                  {t("settings.history.cancelEdit")}
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => void handleSaveEdit()}
+                  disabled={!editDraft.trim() || savingEdit}
+                >
+                  {t("settings.history.saveEdit")}
+                </Button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <>
+            <p
+              ref={textRef}
+              className={`italic text-sm w-full ${
+                retrying
+                  ? ""
+                  : hasTranscription
+                    ? "text-text select-text cursor-text whitespace-pre-wrap break-words"
+                    : "text-ink-3"
+              }`}
+              style={
+                retrying
+                  ? TRANSCRIBE_PULSE
+                  : folded
+                    ? {
+                        display: "-webkit-box",
+                        WebkitLineClamp: FOLDED_LINES,
+                        WebkitBoxOrient: "vertical",
+                        overflow: "hidden",
+                      }
+                    : undefined
+              }
+            >
+              {retrying && <TranscribePulseKeyframes />}
+              {retrying
+                ? progressText
+                : hasTranscription
+                  ? entry.transcription_text
+                  : entry.source_name
+                    ? // Cancelled, interrupted by a quit, or failed.
+                      t("settings.history.notTranscribed")
+                    : t("settings.history.transcriptionFailed")}
+            </p>
+            {hasTranscription && !retrying && (expanded || overflows) && (
+              <button
+                type="button"
+                onClick={() => setExpanded(!expanded)}
+                className="text-xs font-medium text-ink-3 hover:text-logo-primary cursor-pointer"
+              >
+                {expanded
+                  ? t("settings.history.showLess")
+                  : t("settings.history.showMore")}
+              </button>
+            )}
+          </>
+        )}
+
+        {candidates.length > 0 && !isEditing && (
+          <div className="w-full pt-1 flex flex-wrap items-center gap-1.5">
+            <span className="text-xs text-ink-3">
+              {t("settings.history.learnCandidatesLabel")}
+            </span>
+            {candidates.map((cand) => {
+              const key = `${cand.wrong}::${cand.correct}`;
+              const added =
+                cand.already_in_dictionary || addedCandidateKeys.has(key);
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  disabled={added}
+                  onClick={() => void handleAddCandidate(cand)}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs border transition-colors ${
+                    added
+                      ? "border-line bg-wash text-ink-3 cursor-default"
+                      : "border-logo-primary/40 bg-logo-primary/10 text-text hover:bg-logo-primary/20 cursor-pointer"
+                  }`}
+                >
+                  <span>
+                    {cand.wrong} → {cand.correct}
+                  </span>
+                  {added ? (
+                    <Check className="w-3 h-3" />
+                  ) : (
+                    <Plus className="w-3 h-3" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
         )}
       </div>
 

@@ -1044,6 +1044,8 @@ mod tests {
             source_name: None,
             language: None,
             language_source: None,
+            original_transcription_text: None,
+            edited_at: None,
         }
     }
 

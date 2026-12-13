@@ -1,10 +1,19 @@
 use crate::managers::{
+    dictionary::{CorrectionCandidate, DictionaryManager},
     history::{HistoryEntry, HistoryManager, PaginatedHistory},
     transcription_jobs::TranscriptionJobManager,
 };
+use serde::{Deserialize, Serialize};
+use specta::Type;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::{AppHandle, State};
+
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct EditHistoryResult {
+    pub entry: HistoryEntry,
+    pub candidates: Vec<CorrectionCandidate>,
+}
 
 #[tauri::command]
 #[specta::specta]
@@ -58,6 +67,32 @@ pub async fn delete_history_entry(
     history_manager
         .delete_entry(id)
         .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn update_history_entry_text(
+    history_manager: State<'_, Arc<HistoryManager>>,
+    dictionary: State<'_, Arc<DictionaryManager>>,
+    id: i64,
+    edited_text: String,
+) -> Result<EditHistoryResult, String> {
+    let (entry, previous_text) = history_manager
+        .update_edited_text(id, edited_text)
+        .map_err(|e| e.to_string())?;
+    let candidates = dictionary.extract_candidates(&previous_text, &entry.transcription_text);
+    Ok(EditHistoryResult { entry, candidates })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn restore_history_entry_original_text(
+    history_manager: State<'_, Arc<HistoryManager>>,
+    id: i64,
+) -> Result<HistoryEntry, String> {
+    history_manager
+        .restore_original_text(id)
         .map_err(|e| e.to_string())
 }
 

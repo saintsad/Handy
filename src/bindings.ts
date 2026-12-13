@@ -248,6 +248,22 @@ async changePostProcessEnabledSetting(enabled: boolean) : Promise<Result<null, s
     else return { status: "error", error: e  as any };
 }
 },
+async changePostProcessInjectDictionarySetting(enabled: boolean) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("change_post_process_inject_dictionary_setting", { enabled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async changePostProcessInjectDigitalSelfSetting(enabled: boolean) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("change_post_process_inject_digital_self_setting", { enabled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async changeExperimentalEnabledSetting(enabled: boolean) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("change_experimental_enabled_setting", { enabled }) };
@@ -985,6 +1001,22 @@ async deleteHistoryEntry(id: number) : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+async updateHistoryEntryText(id: number, editedText: string) : Promise<Result<EditHistoryResult, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("update_history_entry_text", { id, editedText }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async restoreHistoryEntryOriginalText(id: number) : Promise<Result<HistoryEntry, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("restore_history_entry_original_text", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 /**
  * Queues the entry to be transcribed again with the current model. Its
  * progress and outcome arrive as `TranscriptionJob` events.
@@ -1172,6 +1204,70 @@ async searchDigitalSelfMemories(query: string, limit: number | null) : Promise<R
     else return { status: "error", error: e  as any };
 }
 },
+async getDictionaryEntries() : Promise<Result<CorrectionEntry[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_dictionary_entries") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async addDictionaryEntry(entry: NewCorrectionEntry) : Promise<Result<CorrectionEntry, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("add_dictionary_entry", { entry }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async updateDictionaryEntry(entry: UpdateCorrectionEntry) : Promise<Result<CorrectionEntry, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("update_dictionary_entry", { entry }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async deleteDictionaryEntry(id: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("delete_dictionary_entry", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async exportDictionaryJson() : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("export_dictionary_json") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async importDictionaryJson(json: string) : Promise<Result<DictionaryImportResult, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("import_dictionary_json", { json }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getDictionaryFilePath() : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_dictionary_file_path") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async openDictionaryFile() : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("open_dictionary_file") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 /**
  * Checks if the Mac is a laptop by detecting battery presence
  * 
@@ -1208,6 +1304,7 @@ async dismissOverlayNotice() : Promise<void> {
 
 
 export const events = __makeEvents__<{
+dictionaryUpdatePayload: DictionaryUpdatePayload,
 digitalSelfUpdatePayload: DigitalSelfUpdatePayload,
 historyUpdatePayload: HistoryUpdatePayload,
 noticesChanged: NoticesChanged,
@@ -1217,6 +1314,7 @@ streamTextEvent: StreamTextEvent,
 transcriptionCompleteEvent: TranscriptionCompleteEvent,
 transcriptionJob: TranscriptionJob
 }>({
+dictionaryUpdatePayload: "dictionary-update-payload",
 digitalSelfUpdatePayload: "digital-self-update-payload",
 historyUpdatePayload: "history-update-payload",
 noticesChanged: "notices-changed",
@@ -1278,7 +1376,7 @@ selected_channel?: number | null; clamshell_microphone?: string | null; selected
  * Every language the person dictates in (codes, e.g. ["en", "zh"]),
  * picked during onboarding. Empty until then.
  */
-spoken_languages?: string[]; overlay_position?: OverlayPosition; debug_mode?: boolean; log_level?: LogLevel; custom_words?: string[]; model_unload_timeout?: ModelUnloadTimeout; word_correction_threshold?: number; history_limit?: number; recording_retention_period?: RecordingRetentionPeriod; paste_method?: PasteMethod; clipboard_handling?: ClipboardHandling; auto_submit?: boolean; auto_submit_key?: AutoSubmitKey; post_process_enabled?: boolean; post_process_provider_id?: string; post_process_providers?: PostProcessProvider[]; post_process_api_keys?: SecretMap; post_process_models?: Partial<{ [key in string]: string }>; post_process_prompts?: LLMPrompt[]; post_process_selected_prompt_id?: string | null; mute_while_recording?: boolean; append_trailing_space?: boolean; app_language?: string; theme?: Theme; experimental_enabled?: boolean; lazy_stream_close?: boolean; 
+spoken_languages?: string[]; overlay_position?: OverlayPosition; debug_mode?: boolean; log_level?: LogLevel; custom_words?: string[]; model_unload_timeout?: ModelUnloadTimeout; word_correction_threshold?: number; history_limit?: number; recording_retention_period?: RecordingRetentionPeriod; paste_method?: PasteMethod; clipboard_handling?: ClipboardHandling; auto_submit?: boolean; auto_submit_key?: AutoSubmitKey; post_process_enabled?: boolean; post_process_provider_id?: string; post_process_providers?: PostProcessProvider[]; post_process_api_keys?: SecretMap; post_process_models?: Partial<{ [key in string]: string }>; post_process_prompts?: LLMPrompt[]; post_process_selected_prompt_id?: string | null; post_process_inject_dictionary?: boolean; post_process_inject_digital_self?: boolean; mute_while_recording?: boolean; append_trailing_space?: boolean; app_language?: string; theme?: Theme; experimental_enabled?: boolean; lazy_stream_close?: boolean; 
 /**
  * Experimental, macOS only: move a Bluetooth headset (AirPods) to this
  * Mac while recording, so its microphone does not return silence while
@@ -1403,9 +1501,15 @@ export type ChineseScript =
  */
 "traditional_hk"
 export type ClipboardHandling = "dont_modify" | "copy_to_clipboard"
+export type CorrectionCandidate = { wrong: string; correct: string; suggested_mode: MatchMode; already_in_dictionary: boolean }
+export type CorrectionEntry = { id: string; wrong: string; correct: string; match_mode: MatchMode; case_sensitive: boolean; enabled: boolean; hit_count: number; source: EntrySource; notes: string | null; created_at: number; updated_at: number }
 export type CustomSounds = { start: boolean; stop: boolean }
+export type DictionaryImportResult = { added: number; updated: number; skipped: number; entries: CorrectionEntry[] }
+export type DictionaryUpdatePayload = { action: "changed"; entries: CorrectionEntry[] }
 export type DigitalSelfOverview = { total_logs: number; pending_logs: number; total_words: number; synthesis_count: number; last_synthesis_at: number | null; export_dir: string; persona_markdown: string; standard_profile: StandardDigitalSelfProfile; universal_ai_context: string; recent_syntheses: SynthesisEntry[]; memory_stats: MemoryStatsSnapshot; core_memories: MemoryFragmentInfo[] }
 export type DigitalSelfUpdatePayload = { action: "log_added"; entry: VoiceLogEntry } | { action: "log_deleted"; id: number } | { action: "memory_enriched"; voice_log_id: number } | { action: "synthesized"; synthesis_id: number } | { action: "persona_saved" } | { action: "directory_changed"; export_dir: string }
+export type EditHistoryResult = { entry: HistoryEntry; candidates: CorrectionCandidate[] }
+export type EntrySource = "manual" | "history_edit" | "auto_learned"
 export type GpuDeviceOption = { id: string; name: string; total_vram_mb: number }
 export type HistoryEntry = { id: number; file_name: string; timestamp: number; saved: boolean; title: string; transcription_text: string; post_processed_text: string | null; post_process_prompt: string | null; post_process_requested: boolean; 
 /**
@@ -1420,7 +1524,15 @@ language: string | null;
 /**
  * How that language was chosen; `None` before it was recorded.
  */
-language_source: LanguageSource | null }
+language_source: LanguageSource | null; 
+/**
+ * Preserved original transcription text prior to the user's first manual edit.
+ */
+original_transcription_text: string | null; 
+/**
+ * Unix timestamp (seconds) when the entry was manually edited, if ever.
+ */
+edited_at: number | null }
 export type HistoryUpdatePayload = { action: "added"; entry: HistoryEntry } | { action: "updated"; entry: HistoryEntry } | { action: "deleted"; id: number } | { action: "toggled"; id: number }
 /**
  * Result of changing keyboard implementation
@@ -1501,6 +1613,7 @@ export type LanguageStatus =
  */
 { kind: "auto_unavailable"; language: string; reason: AutoUnavailableReason }
 export type LogLevel = "trace" | "debug" | "info" | "warn" | "error"
+export type MatchMode = "exact" | "jamo_fuzzy" | "regex"
 export type MemoryFragmentInfo = { id: number; voice_log_id: number | null; created_at: number; last_accessed: number; importance: number; category: string; memory_tier: MemoryTier; decay_rate: number; summary: string; facts: string[]; emotion: string | null; preferences: string[]; keywords: string[]; embedding_model: string | null; has_embedding: boolean }
 export type MemoryStatsSnapshot = { total_fragments: number; embedded_fragments: number; core_count: number; standard_count: number; volatile_count: number }
 export type MemoryTier = "core" | "standard" | "volatile"
@@ -1531,6 +1644,7 @@ sha256: string | null } } |
  */
 "Local"
 export type ModelUnloadTimeout = "never" | "immediately" | "min_2" | "min_5" | "min_10" | "min_15" | "hour_1" | "sec_15"
+export type NewCorrectionEntry = { wrong: string; correct: string; match_mode: MatchMode | null; case_sensitive: boolean | null; enabled: boolean | null; source: EntrySource | null; notes: string | null }
 export type Notice = { code: NoticeCode; level: NoticeLevel; source: NoticeSource; 
 /**
  * What only Rust knows, such as a model name or a raw error.
@@ -1753,6 +1867,7 @@ export type TranscriptionOutcome =
  */
 "failed"
 export type TypingTool = "auto" | "wtype" | "kwtype" | "dotool" | "ydotool" | "xdotool"
+export type UpdateCorrectionEntry = { id: string; wrong: string | null; correct: string | null; match_mode: MatchMode | null; case_sensitive: boolean | null; enabled: boolean | null; notes: string | null }
 export type VadBackend = "silero" | "earshot"
 export type VoiceCaptureMode = "dictation" | "post_process" | "thought_capture"
 export type VoiceLogEntry = { id: number; timestamp: number; local_date: string; local_time: string; mode: VoiceCaptureMode; raw_text: string; processed_text: string | null; language: string | null; active_app: string | null; audio_duration_ms: number; word_count: number; synthesized: boolean; synthesis_id: number | null; memory: MemoryFragmentInfo | null }

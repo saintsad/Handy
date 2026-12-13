@@ -9,6 +9,7 @@ import {
   SettingContainer,
   SettingsGroup,
   Textarea,
+  ToggleSwitch,
 } from "@/components/ui";
 import { Button } from "../../ui/Button";
 import { ResetButton } from "../../ui/ResetButton";
@@ -464,12 +465,45 @@ PostProcessingSettingsPrompts.displayName = "PostProcessingSettingsPrompts";
 
 export const PostProcessingSettings: React.FC = () => {
   const { t } = useTranslation();
+  const { getSetting, updateSetting, isUpdating } = useSettings();
+  const injectDictionary = getSetting("post_process_inject_dictionary") ?? true;
+  const injectDigitalSelf =
+    getSetting("post_process_inject_digital_self") ?? false;
 
   return (
     <div className="max-w-3xl w-full mx-auto space-y-6">
       <SettingsGroup title={t("settings.postProcessing.hotkey.title")}>
         <ShortcutInput
           shortcutId="transcribe_with_post_process"
+          descriptionMode="tooltip"
+          grouped={true}
+        />
+      </SettingsGroup>
+
+      <SettingsGroup title={t("settings.postProcessing.context.title")}>
+        <ToggleSwitch
+          checked={injectDictionary}
+          onChange={(enabled) =>
+            updateSetting("post_process_inject_dictionary", enabled)
+          }
+          isUpdating={isUpdating("post_process_inject_dictionary")}
+          label={t("settings.postProcessing.context.injectDictionary.title")}
+          description={t(
+            "settings.postProcessing.context.injectDictionary.description",
+          )}
+          descriptionMode="tooltip"
+          grouped={true}
+        />
+        <ToggleSwitch
+          checked={injectDigitalSelf}
+          onChange={(enabled) =>
+            updateSetting("post_process_inject_digital_self", enabled)
+          }
+          isUpdating={isUpdating("post_process_inject_digital_self")}
+          label={t("settings.postProcessing.context.injectDigitalSelf.title")}
+          description={t(
+            "settings.postProcessing.context.injectDigitalSelf.description",
+          )}
           descriptionMode="tooltip"
           grouped={true}
         />

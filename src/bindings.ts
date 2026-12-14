@@ -1220,6 +1220,62 @@ async searchDigitalSelfMemories(query: string, limit: number | null) : Promise<R
     else return { status: "error", error: e  as any };
 }
 },
+async updateDigitalSelfServerEnabled(enabled: boolean) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("update_digital_self_server_enabled", { enabled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async updateDigitalSelfServerUrl(url: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("update_digital_self_server_url", { url }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async updateDigitalSelfServerToken(token: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("update_digital_self_server_token", { token }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async updateDigitalSelfDeviceId(deviceId: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("update_digital_self_device_id", { deviceId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async testDigitalSelfServer(url: string, token: string) : Promise<Result<ServerHealthStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("test_digital_self_server", { url, token }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async syncDigitalSelfToServer() : Promise<Result<ServerSyncResult, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_digital_self_to_server") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getDigitalSelfLocalUnsyncedCount() : Promise<Result<number, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_digital_self_local_unsynced_count") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async getDictionaryEntries() : Promise<Result<CorrectionEntry[], string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_dictionary_entries") };
@@ -1473,7 +1529,24 @@ digital_self_rank_w_recency?: number;
 /**
  * Hybrid retrieval weight w3: normalized importance score (1..10).
  */
-digital_self_rank_w_importance?: number }
+digital_self_rank_w_importance?: number; 
+/**
+ * Optional unified Home Server integration: when enabled, logs sync to the server and
+ * overview/synthesis/Ask Digital Self run against the unified server dataset.
+ */
+digital_self_server_enabled?: boolean; 
+/**
+ * Base URL of the Digital Self Home Server (e.g. http://127.0.0.1:8790).
+ */
+digital_self_server_url?: string; 
+/**
+ * Optional Bearer API token for the Digital Self Home Server.
+ */
+digital_self_server_token?: string; 
+/**
+ * Optional stable device identifier reported to the Home Server.
+ */
+digital_self_device_id?: string }
 export type AudioDevice = { index: string; name: string; is_default: boolean }
 export type AutoSubmitKey = "enter" | "ctrl_enter" | "cmd_enter"
 export type AutoUnavailableReason = 
@@ -1773,6 +1846,8 @@ uncovered_bindings: string[];
  * warning banner appears and explains why recording refused.
  */
 recorder_blocked: boolean }
+export type ServerHealthStatus = { ok: boolean; service: string; llm_provider: string; llm_configured: boolean; total_logs: number; pending_logs: number; total_memories: number }
+export type ServerSyncResult = { uploaded: number; duplicates: number; remaining_unsynced: number }
 /**
  * How the transcribe shortcut's key events drive a recording.
  */

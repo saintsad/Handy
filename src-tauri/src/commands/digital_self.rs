@@ -2,6 +2,7 @@ use crate::managers::digital_self::{
     BackfillResult, DigitalSelfManager, DigitalSelfOverview, ScoredMemory, SynthesisRunResult,
     VoiceLogsPage,
 };
+use crate::managers::digital_self_server::{self, ServerHealthStatus, ServerSyncResult};
 use crate::settings::{get_settings, write_settings};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
@@ -12,6 +13,13 @@ use tauri_plugin_opener::OpenerExt;
 pub async fn get_digital_self_overview(
     digital_self: State<'_, Arc<DigitalSelfManager>>,
 ) -> Result<DigitalSelfOverview, String> {
+    if let Some((url, token, _)) = digital_self.server_config() {
+        let overview = digital_self_server::fetch_overview(&url, &token)
+            .await
+            .map_err(|e| e.to_string())?;
+        digital_self.cache_persona_locally(&overview.persona_markdown);
+        return Ok(overview);
+    }
     let manager = Arc::clone(&digital_self);
     tauri::async_runtime::spawn_blocking(move || manager.get_overview())
         .await
@@ -29,6 +37,19 @@ pub async fn get_voice_logs(
     limit: usize,
     offset: usize,
 ) -> Result<VoiceLogsPage, String> {
+    if let Some((url, token, _)) = digital_self.server_config() {
+        return digital_self_server::fetch_voice_logs(
+            &url,
+            &token,
+            query,
+            mode,
+            only_pending,
+            limit,
+            offset,
+        )
+        .await
+        .map_err(|e| e.to_string());
+    }
     let manager = Arc::clone(&digital_self);
     tauri::async_runtime::spawn_blocking(move || {
         manager.get_voice_logs(query, mode, only_pending, limit, offset)
@@ -44,6 +65,11 @@ pub async fn delete_voice_log(
     digital_self: State<'_, Arc<DigitalSelfManager>>,
     id: i64,
 ) -> Result<(), String> {
+    if let Some((url, token, _)) = digital_self.server_config() {
+        return digital_self_server::delete_voice_log(&url, &token, id)
+            .await
+            .map_err(|e| e.to_string());
+    }
     let manager = Arc::clone(&digital_self);
     tauri::async_runtime::spawn_blocking(move || manager.delete_voice_log(id))
         .await
@@ -57,6 +83,13 @@ pub async fn save_persona_markdown(
     digital_self: State<'_, Arc<DigitalSelfManager>>,
     content: String,
 ) -> Result<(), String> {
+    if let Some((url, token, _)) = digital_self.server_config() {
+        digital_self_server::save_persona(&url, &token, &content)
+            .await
+            .map_err(|e| e.to_string())?;
+        digital_self.cache_persona_locally(&content);
+        return Ok(());
+    }
     let manager = Arc::clone(&digital_self);
     tauri::async_runtime::spawn_blocking(move || manager.save_persona_markdown(content))
         .await
@@ -314,5 +347,112 @@ pub async fn search_digital_self_memories(
     digital_self
         .search_memories(&query, limit.unwrap_or(15) as usize)
         .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn update_digital_self_server_enabled(
+    app: AppHandle,
+    enabled: bool,
+) -> Result<(), String> {
+    let mut settings = get_settings(&app);
+    settings.digital_self_server_enabled = enabled;
+    write_settings(&app, settings);
+    let _ = app.emit(
+        "settings-changed",
+        serde_json::json!({
+            "setting": "digital_self_server_enabled",
+            "value": enabled
+        }),
+    );
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn update_digital_self_server_url(app: AppHandle, url: String) -> Result<(), String> {
+    let cleaned = url.trim().trim_end_matches('/').to_string();
+    let mut settings = get_settings(&app);
+    settings.digital_self_server_url = cleaned.clone();
+    write_settings(&app, settings);
+    let _ = app.emit(
+        "settings-changed",
+        serde_json::json!({
+            "setting": "digital_self_server_url",
+            "value": cleaned
+        }),
+    );
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn update_digital_self_server_token(app: AppHandle, token: String) -> Result<(), String> {
+    let cleaned = token.trim().to_string();
+    let mut settings = get_settings(&app);
+    settings.digital_self_server_token = cleaned.clone();
+    write_settings(&app, settings);
+    let _ = app.emit(
+        "settings-changed",
+        serde_json::json!({
+            "setting": "digital_self_server_token",
+            "value": cleaned
+        }),
+    );
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn update_digital_self_device_id(
+    app: AppHandle,
+    device_id: String,
+) -> Result<(), String> {
+    let cleaned = device_id.trim().to_string();
+    let mut settings = get_settings(&app);
+    settings.digital_self_device_id = cleaned.clone();
+    write_settings(&app, settings);
+    let _ = app.emit(
+        "settings-changed",
+        serde_json::json!({
+            "setting": "digital_self_device_id",
+            "value": cleaned
+        }),
+    );
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn test_digital_self_server(
+    url: String,
+    token: String,
+) -> Result<ServerHealthStatus, String> {
+    digital_self_server::health_check(&url, &token)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_digital_self_to_server(
+    digital_self: State<'_, Arc<DigitalSelfManager>>,
+) -> Result<ServerSyncResult, String> {
+    digital_self
+        .sync_pending_logs_to_server()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_digital_self_local_unsynced_count(
+    digital_self: State<'_, Arc<DigitalSelfManager>>,
+) -> Result<i64, String> {
+    let manager = Arc::clone(&digital_self);
+    tauri::async_runtime::spawn_blocking(move || manager.local_unsynced_count())
+        .await
+        .map_err(|e| format!("Failed to read unsynced count: {}", e))?
         .map_err(|e| e.to_string())
 }

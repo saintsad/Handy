@@ -8,6 +8,7 @@ import type {
   DigitalSelfSnapshot,
   JarvisMode,
   MemoryTier,
+  SynthesisProgress,
   SynthesizeResult,
   VoiceLogInput,
   VoiceLogRecord,
@@ -120,11 +121,76 @@ function buildModeSystemInstruction(mode: JarvisMode): string {
   }
 }
 
+export type ProgressSnapshot = {
+  progress: SynthesisProgress;
+  stats: ReturnType<DigitalSelfStore["getStats"]>;
+};
+
+export type ProgressListener = (snapshot: ProgressSnapshot) => void;
+
 export class DigitalSelfEngine {
+  private progress: SynthesisProgress;
+  private readonly listeners = new Set<ProgressListener>();
+
   constructor(
     public readonly store: DigitalSelfStore,
     public readonly llm: LlmGateway
-  ) {}
+  ) {
+    const stats = this.store.getStats();
+    this.progress = {
+      running: false,
+      phase: "idle",
+      batch_index: 0,
+      total_batches: 0,
+      batch_total: 0,
+      batch_completed: 0,
+      overall_target: 0,
+      overall_completed: 0,
+      extracted_count: 0,
+      embedded_count: 0,
+      reused_count: 0,
+      remaining_pending: stats.pending_logs,
+      started_at: null,
+      updated_at: null,
+      last_message: "",
+    };
+  }
+
+  public getProgressSnapshot(): ProgressSnapshot {
+    const stats = this.store.getStats();
+    return {
+      progress: { ...this.progress, remaining_pending: stats.pending_logs },
+      stats,
+    };
+  }
+
+  public subscribeProgress(listener: ProgressListener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emitProgress(patch: Partial<SynthesisProgress>): void {
+    const stats = this.store.getStats();
+    this.progress = {
+      ...this.progress,
+      ...patch,
+      remaining_pending: stats.pending_logs,
+      updated_at: Date.now(),
+    };
+    const snapshot: ProgressSnapshot = {
+      progress: { ...this.progress },
+      stats,
+    };
+    for (const listener of this.listeners) {
+      try {
+        listener(snapshot);
+      } catch {
+        // Ignore closed stream listeners
+      }
+    }
+  }
 
   public ingestLogsBatch(logs: VoiceLogInput[]): BatchIngestResult {
     let inserted = 0;
@@ -149,6 +215,12 @@ export class DigitalSelfEngine {
       }
     }
 
+    if (inserted > 0) {
+      this.emitProgress({
+        last_message: `새 로그 ${inserted}건이 수집되었습니다.`,
+      });
+    }
+
     return {
       received: logs.length,
       inserted,
@@ -158,160 +230,302 @@ export class DigitalSelfEngine {
     };
   }
 
-  public async synthesizePending(batchLimit = 40): Promise<SynthesizeResult> {
-    const pending = this.store.listPendingVoiceLogs(batchLimit);
-    const currentPersona = this.store.readPersonaMarkdown();
+  public startBackgroundSynthesis(batchLimit = 40, drainAll = true): {
+    started: boolean;
+  } & ProgressSnapshot {
+    if (this.progress.running) {
+      return { started: false, ...this.getProgressSnapshot() };
+    }
+    void this.synthesizePending(batchLimit, { drainAll }).catch((err) => {
+      console.error("[synthesize] background run failed:", err);
+    });
+    return { started: true, ...this.getProgressSnapshot() };
+  }
 
-    if (pending.length === 0) {
+  public async synthesizePending(
+    batchLimit = 40,
+    options?: { drainAll?: boolean }
+  ): Promise<SynthesizeResult> {
+    if (this.progress.running) {
+      throw new Error("Synthesis is already in progress.");
+    }
+
+    const drainAll = Boolean(options?.drainAll);
+    const overallStartedAt = Date.now();
+    const initialStats = this.store.getStats();
+    const currentPersonaInitial = this.store.readPersonaMarkdown();
+
+    if (initialStats.pending_logs === 0) {
+      this.emitProgress({
+        running: false,
+        phase: "done",
+        last_message: "처리할 대기 로그가 없습니다.",
+      });
       return {
         synthesized_logs: 0,
         extracted_fragments: 0,
         embedded_fragments: 0,
         remaining_pending: 0,
         synthesis: null,
-        persona_markdown: currentPersona,
+        persona_markdown: currentPersonaInitial,
       };
     }
 
-    let extractedCount = 0;
-    let embeddedCount = 0;
-    let providerLabel = "offline-heuristic";
-    let modelName = "rule-based-v1";
+    const totalBatches = drainAll ? Math.max(1, Math.ceil(initialStats.pending_logs / batchLimit)) : 1;
+    const overallTarget = drainAll
+      ? initialStats.pending_logs
+      : Math.min(initialStats.pending_logs, batchLimit);
 
-    for (const log of pending) {
-      const text = effectiveText(log);
-      let meta = heuristicExtract(log);
+    this.emitProgress({
+      running: true,
+      phase: "extracting",
+      batch_index: 0,
+      total_batches: totalBatches,
+      batch_total: 0,
+      batch_completed: 0,
+      overall_target: overallTarget,
+      overall_completed: 0,
+      extracted_count: 0,
+      embedded_count: 0,
+      reused_count: 0,
+      started_at: overallStartedAt,
+      last_message: `총 ${overallTarget}건 학습 통합을 시작합니다...`,
+    });
 
-      if (this.llm.isConfigured()) {
-        try {
-          const llmRes = await this.llm.complete(
-            [
-              {
-                role: "system",
-                content: [
-                  "Extract a concise JSON memory fragment from this spoken voice log.",
-                  "Return ONLY valid JSON with keys:",
-                  '{"summary":"1-sentence summary in speaker language","facts":["atomic fact"],"emotion":"mood or null","preferences":[],"keywords":[],"category":"values|identity|work_project|interest|preference|emotion|schedule|daily_life|relationship|goal","importance":1..10,"memory_tier":"core|standard|volatile"}',
-                ].join("\n"),
-              },
-              {
-                role: "user",
-                content: `[${log.local_date} ${log.local_time} | ${log.platform} | ${log.mode} | app=${log.active_app ?? "unknown"}]\n${text}`,
-              },
-            ],
-            0.2
-          );
-          if (llmRes) {
-            providerLabel = llmRes.provider;
-            modelName = llmRes.model;
-            const parsed = parseJsonObjectFromLlm(llmRes.text);
-            if (parsed?.summary) {
-              meta = {
-                summary: parsed.summary,
-                facts: Array.isArray(parsed.facts) ? parsed.facts : [text],
-                emotion: parsed.emotion ?? null,
-                preferences: Array.isArray(parsed.preferences) ? parsed.preferences : [],
-                keywords: Array.isArray(parsed.keywords) ? parsed.keywords : [],
-                category: parsed.category || "general",
-                importance: typeof parsed.importance === "number" ? parsed.importance : 5,
-                memory_tier:
-                  parsed.memory_tier === "core" || parsed.memory_tier === "volatile"
-                    ? parsed.memory_tier
-                    : "standard",
-              };
+    let lastResult: SynthesizeResult | null = null;
+    let totalSynthesized = 0;
+    let totalExtracted = 0;
+    let totalEmbedded = 0;
+
+    try {
+      let batchNumber = 0;
+      while (true) {
+        const pending = this.store.listPendingVoiceLogs(batchLimit);
+        if (pending.length === 0) break;
+        batchNumber++;
+
+        const batchStartedAt = Date.now();
+        const currentPersona = this.store.readPersonaMarkdown();
+        const existingMap = this.store.getExistingFragmentStatusMap(pending.map((l) => l.id));
+        const toEnrich = pending.filter((l) => !existingMap.get(l.id));
+        const reusedInBatch = pending.length - toEnrich.length;
+        const shortTermModel = this.llm.getShortTermModel();
+
+        this.emitProgress({
+          phase: "extracting",
+          batch_index: batchNumber,
+          total_batches: Math.max(totalBatches, batchNumber),
+          batch_total: pending.length,
+          batch_completed: reusedInBatch,
+          overall_completed: this.progress.overall_completed + reusedInBatch,
+          reused_count: this.progress.reused_count + reusedInBatch,
+          last_message: `배치 ${batchNumber}/${Math.max(totalBatches, batchNumber)}: 기억 파편 추출 중... (${reusedInBatch}건 재사용)`,
+        });
+
+        let batchExtracted = 0;
+        let batchEmbedded = 0;
+        let providerLabel = "offline-heuristic";
+        let modelName = "rule-based-v1";
+
+        const processOneLog = async (log: VoiceLogRecord) => {
+          const text = effectiveText(log);
+          let meta = heuristicExtract(log);
+
+          if (this.llm.isConfigured()) {
+            try {
+              const llmRes = await this.llm.complete(
+                [
+                  {
+                    role: "system",
+                    content: [
+                      "Extract a concise JSON memory fragment from this spoken voice log.",
+                      "Return ONLY valid JSON with keys:",
+                      '{"summary":"1-sentence summary in speaker language","facts":["atomic fact"],"emotion":"mood or null","preferences":[],"keywords":[],"category":"values|identity|work_project|interest|preference|emotion|schedule|daily_life|relationship|goal","importance":1..10,"memory_tier":"core|standard|volatile"}',
+                    ].join("\n"),
+                  },
+                  {
+                    role: "user",
+                    content: `[${log.local_date} ${log.local_time} | ${log.platform} | ${log.mode} | app=${log.active_app ?? "unknown"}]\n${text}`,
+                  },
+                ],
+                0.2,
+                { modelOverride: shortTermModel, disableThinking: true }
+              );
+              if (llmRes) {
+                providerLabel = llmRes.provider;
+                modelName = llmRes.model;
+                const parsed = parseJsonObjectFromLlm(llmRes.text);
+                if (parsed?.summary) {
+                  meta = {
+                    summary: parsed.summary,
+                    facts: Array.isArray(parsed.facts) ? parsed.facts : [text],
+                    emotion: parsed.emotion ?? null,
+                    preferences: Array.isArray(parsed.preferences) ? parsed.preferences : [],
+                    keywords: Array.isArray(parsed.keywords) ? parsed.keywords : [],
+                    category: parsed.category || "general",
+                    importance: typeof parsed.importance === "number" ? parsed.importance : 5,
+                    memory_tier:
+                      parsed.memory_tier === "core" || parsed.memory_tier === "volatile"
+                        ? parsed.memory_tier
+                        : "standard",
+                  };
+                }
+              }
+            } catch (err) {
+              console.warn(`[synthesize] fragment extraction fallback for log ${log.id}:`, err);
             }
           }
-        } catch (err) {
-          console.warn(`[synthesize] fragment extraction fallback for log ${log.id}:`, err);
+
+          let embedding: { model: string; vector: number[] } | null = null;
+          if (this.llm.isConfigured()) {
+            try {
+              const embedInput = `${meta.summary}\nCategory: ${meta.category}\nFacts: ${meta.facts.join("; ")}\nText: ${text}`;
+              embedding = await this.llm.embed(embedInput);
+            } catch (err) {
+              console.warn(`[synthesize] embedding skipped for log ${log.id}:`, err);
+            }
+          }
+
+          this.store.upsertMemoryFragment({
+            voiceLogId: log.id,
+            createdAt: log.timestamp,
+            importance: meta.importance,
+            category: meta.category,
+            memoryTier: meta.memory_tier,
+            summary: meta.summary,
+            facts: meta.facts,
+            emotion: meta.emotion,
+            preferences: meta.preferences,
+            keywords: meta.keywords,
+            embeddingModel: embedding?.model ?? null,
+            embedding: embedding?.vector ?? null,
+          });
+
+          batchExtracted++;
+          if (embedding) batchEmbedded++;
+
+          this.emitProgress({
+            batch_completed: this.progress.batch_completed + 1,
+            overall_completed: this.progress.overall_completed + 1,
+            extracted_count: this.progress.extracted_count + 1,
+            embedded_count: this.progress.embedded_count + (embedding ? 1 : 0),
+            last_message: `배치 ${batchNumber}: 기억 파편 추출 중 (${this.progress.batch_completed + 1}/${pending.length})`,
+          });
+        };
+
+        const CONCURRENCY = 8;
+        for (let i = 0; i < toEnrich.length; i += CONCURRENCY) {
+          const chunk = toEnrich.slice(i, i + CONCURRENCY);
+          await Promise.all(chunk.map((log) => processOneLog(log)));
+        }
+
+        this.emitProgress({
+          phase: "merging_persona",
+          last_message: `배치 ${batchNumber}: persona.md 통합 반영 중...`,
+        });
+
+        let updatedPersona = buildHeuristicPersonaUpdate(currentPersona, pending);
+        let digestMarkdown = `Synthesized ${pending.length} voice logs locally.`;
+
+        if (this.llm.isConfigured()) {
+          try {
+            const logsBlock = pending
+              .map(
+                (l) =>
+                  `- [${l.local_date} ${l.local_time} | ${l.platform} | ${l.mode} | app=${l.active_app ?? "unknown"}] ${effectiveText(l)}`
+              )
+              .join("\n");
+            const synthRes = await this.llm.complete(
+              [
+                {
+                  role: "system",
+                  content: [
+                    "You maintain the user's living Digital Self profile (`persona.md`).",
+                    "Merge the new spoken voice logs into the existing Markdown profile cleanly without losing durable facts.",
+                    "Keep the exact section headings (`## Identity & Core Context`, `## Core Values & Decision Principles`, `## Interests, Tastes & Curiosities`, `## Active Projects & Work Context`, `## Communication Style & Preferences`, `## Goals & Open Questions`, `## AI Collaboration Guidelines`).",
+                    "Write in the primary language of the user's logs (Korean if logs are in Korean). Return ONLY the updated Markdown starting with `---\\nschema: digital-self/v1\\n---`.",
+                  ].join("\n"),
+                },
+                {
+                  role: "user",
+                  content: `=== CURRENT PERSONA.MD ===\n${currentPersona}\n\n=== NEW VOICE LOGS (${pending.length}) ===\n${logsBlock}`,
+                },
+              ],
+              0.3
+            );
+            if (synthRes?.text) {
+              providerLabel = synthRes.provider;
+              modelName = synthRes.model;
+              updatedPersona = synthRes.text;
+              digestMarkdown = `Synthesized ${pending.length} logs using ${providerLabel}/${modelName}.`;
+            }
+          } catch (err) {
+            console.warn("[synthesize] persona LLM merge failed, using heuristic update:", err);
+          }
+        }
+
+        this.store.writePersonaMarkdown(updatedPersona);
+        const synthesis = this.store.recordSynthesisAndMarkLogs({
+          logIds: pending.map((l) => l.id),
+          providerLabel,
+          modelName,
+          digestMarkdown,
+        });
+
+        totalSynthesized += pending.length;
+        totalExtracted += batchExtracted;
+        totalEmbedded += batchEmbedded;
+
+        const remainingPending = this.store.getStats().pending_logs;
+        const elapsedSec = ((Date.now() - batchStartedAt) / 1000).toFixed(1);
+        console.log(
+          `[synthesize] batch ${batchNumber} processed ${pending.length} logs (${toEnrich.length} newly extracted, ${reusedInBatch} reused) in ${elapsedSec}s; remaining=${remainingPending}`
+        );
+
+        lastResult = {
+          synthesized_logs: totalSynthesized,
+          extracted_fragments: totalExtracted,
+          embedded_fragments: totalEmbedded,
+          remaining_pending: remainingPending,
+          synthesis,
+          persona_markdown: this.store.readPersonaMarkdown(),
+        };
+
+        this.emitProgress({
+          last_message: `배치 ${batchNumber} 완료 (${elapsedSec}초) · 남은 대기 ${remainingPending}건`,
+        });
+
+        if (!drainAll || remainingPending === 0) {
+          break;
         }
       }
 
-      let embedding: { model: string; vector: number[] } | null = null;
-      if (this.llm.isConfigured()) {
-        try {
-          const embedInput = `${meta.summary}\nCategory: ${meta.category}\nFacts: ${meta.facts.join("; ")}\nText: ${text}`;
-          embedding = await this.llm.embed(embedInput);
-        } catch (err) {
-          console.warn(`[synthesize] embedding skipped for log ${log.id}:`, err);
-        }
-      }
-
-      this.store.upsertMemoryFragment({
-        voiceLogId: log.id,
-        createdAt: log.timestamp,
-        importance: meta.importance,
-        category: meta.category,
-        memoryTier: meta.memory_tier,
-        summary: meta.summary,
-        facts: meta.facts,
-        emotion: meta.emotion,
-        preferences: meta.preferences,
-        keywords: meta.keywords,
-        embeddingModel: embedding?.model ?? null,
-        embedding: embedding?.vector ?? null,
+      const finalElapsed = ((Date.now() - overallStartedAt) / 1000).toFixed(1);
+      this.emitProgress({
+        running: false,
+        phase: "done",
+        last_message: `통합 완료: ${totalSynthesized}건 처리 (${finalElapsed}초)`,
       });
 
-      extractedCount++;
-      if (embedding) embeddedCount++;
-    }
-
-    let updatedPersona = buildHeuristicPersonaUpdate(currentPersona, pending);
-    let digestMarkdown = `Synthesized ${pending.length} voice logs locally.`;
-
-    if (this.llm.isConfigured()) {
-      try {
-        const logsBlock = pending
-          .map(
-            (l) =>
-              `- [${l.local_date} ${l.local_time} | ${l.platform} | ${l.mode} | app=${l.active_app ?? "unknown"}] ${effectiveText(l)}`
-          )
-          .join("\n");
-        const synthRes = await this.llm.complete(
-          [
-            {
-              role: "system",
-              content: [
-                "You maintain the user's living Digital Self profile (`persona.md`).",
-                "Merge the new spoken voice logs into the existing Markdown profile cleanly without losing durable facts.",
-                "Keep the exact section headings (`## Identity & Core Context`, `## Core Values & Decision Principles`, `## Interests, Tastes & Curiosities`, `## Active Projects & Work Context`, `## Communication Style & Preferences`, `## Goals & Open Questions`, `## AI Collaboration Guidelines`).",
-                "Write in the primary language of the user's logs (Korean if logs are in Korean). Return ONLY the updated Markdown starting with `---\\nschema: digital-self/v1\\n---`.",
-              ].join("\n"),
-            },
-            {
-              role: "user",
-              content: `=== CURRENT PERSONA.MD ===\n${currentPersona}\n\n=== NEW VOICE LOGS (${pending.length}) ===\n${logsBlock}`,
-            },
-          ],
-          0.3
-        );
-        if (synthRes?.text) {
-          providerLabel = synthRes.provider;
-          modelName = synthRes.model;
-          updatedPersona = synthRes.text;
-          digestMarkdown = `Synthesized ${pending.length} logs using ${providerLabel}/${modelName}.`;
+      return (
+        lastResult ?? {
+          synthesized_logs: 0,
+          extracted_fragments: 0,
+          embedded_fragments: 0,
+          remaining_pending: 0,
+          synthesis: null,
+          persona_markdown: this.store.readPersonaMarkdown(),
         }
-      } catch (err) {
-        console.warn("[synthesize] persona LLM merge failed, using heuristic update:", err);
-      }
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.emitProgress({
+        running: false,
+        phase: "error",
+        last_message: `오류: ${msg}`,
+      });
+      throw err;
     }
-
-    this.store.writePersonaMarkdown(updatedPersona);
-    const synthesis = this.store.recordSynthesisAndMarkLogs({
-      logIds: pending.map((l) => l.id),
-      providerLabel,
-      modelName,
-      digestMarkdown,
-    });
-    const remainingPending = this.store.getStats().pending_logs;
-
-    return {
-      synthesized_logs: pending.length,
-      extracted_fragments: extractedCount,
-      embedded_fragments: embeddedCount,
-      remaining_pending: remainingPending,
-      synthesis,
-      persona_markdown: this.store.readPersonaMarkdown(),
-    };
   }
 
   public async ask(question: string, mode: JarvisMode = "recall"): Promise<AskResult> {
@@ -433,6 +647,45 @@ export class DigitalSelfEngine {
       core_memories: this.store.fetchCoreMemories(20),
       recent_memories: this.store.fetchRecentMemories(20),
     };
+  }
+
+  public getOverview() {
+    const stats = this.store.getStats();
+    const memoryStats = this.store.getMemoryStats();
+    const coreMemories = this.store.fetchCoreMemories(12);
+    const personaMarkdown = this.store.readPersonaMarkdown();
+    const recentSyntheses = this.store.getRecentSyntheses(10);
+    const coreBlock =
+      coreMemories.length > 0
+        ? `\n\n## Core Memories\n${coreMemories.map((m) => `- [${m.category}] ${m.summary}`).join("\n")}`
+        : "";
+    return {
+      total_logs: stats.total_logs,
+      pending_logs: stats.pending_logs,
+      total_words: stats.total_words,
+      synthesis_count: stats.synthesis_count,
+      last_synthesis_at: stats.last_synthesis_at,
+      export_dir: this.store.dataDir,
+      persona_markdown: personaMarkdown,
+      universal_ai_context: `${personaMarkdown.trim()}${coreBlock}`,
+      recent_syntheses: recentSyntheses,
+      memory_stats: memoryStats,
+      core_memories: coreMemories,
+    };
+  }
+
+  public async searchMemories(query: string, limit = 16) {
+    const trimmed = query.trim();
+    if (!trimmed) return [];
+    let queryVec: number[] | null = null;
+    if (this.llm.isConfigured()) {
+      try {
+        queryVec = (await this.llm.embed(trimmed))?.vector ?? null;
+      } catch {
+        queryVec = null;
+      }
+    }
+    return this.store.searchMemories(trimmed, queryVec, limit);
   }
 
   private async buildRagContext(query: string, mode: JarvisMode) {

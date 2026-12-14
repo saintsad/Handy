@@ -21,6 +21,7 @@ export function loadConfigFromEnv(overrides?: Partial<ServerConfig>): ServerConf
     llmBaseUrl: overrides?.llmBaseUrl ?? (process.env.LLM_BASE_URL || "").trim(),
     llmApiKey: overrides?.llmApiKey ?? (process.env.LLM_API_KEY || "").trim(),
     llmModel: overrides?.llmModel ?? (process.env.LLM_MODEL || "").trim(),
+    shortTermModel: overrides?.shortTermModel ?? (process.env.SHORT_TERM_MODEL || "").trim(),
     embeddingModel: overrides?.embeddingModel ?? (process.env.EMBEDDING_MODEL || "").trim(),
   };
 }
@@ -28,7 +29,7 @@ export function loadConfigFromEnv(overrides?: Partial<ServerConfig>): ServerConf
 function corsHeaders(): Record<string, string> {
   return {
     "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, Authorization",
   };
 }
@@ -47,10 +48,14 @@ function errorResponse(message: string, status = 400): Response {
   return jsonResponse({ error: message }, status);
 }
 
-function isAuthorized(req: Request, apiToken: string): boolean {
+function isAuthorized(req: Request, apiToken: string, url?: URL): boolean {
   if (!apiToken) return true;
   const auth = req.headers.get("authorization") || "";
-  return auth === `Bearer ${apiToken}`;
+  if (auth === `Bearer ${apiToken}`) return true;
+  if (url && url.pathname === "/api/v1/events") {
+    return url.searchParams.get("token") === apiToken;
+  }
+  return false;
 }
 
 async function readJsonBody<T>(req: Request): Promise<T> {
@@ -89,8 +94,50 @@ export function createApp(config: ServerConfig) {
       });
     }
 
-    if (path.startsWith("/api/") && !isAuthorized(req, config.apiToken)) {
+    if (path.startsWith("/api/") && !isAuthorized(req, config.apiToken, url)) {
       return errorResponse("Unauthorized: invalid or missing Bearer token.", 401);
+    }
+
+    if (req.method === "GET" && path === "/api/v1/events") {
+      const encoder = new TextEncoder();
+      let cleanup: (() => void) | null = null;
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const sendSnapshot = (payload: unknown) => {
+            try {
+              controller.enqueue(encoder.encode(`event: progress\ndata: ${JSON.stringify(payload)}\n\n`));
+            } catch {
+              // Stream closed
+            }
+          };
+          sendSnapshot(engine.getProgressSnapshot());
+          const unsub = engine.subscribeProgress((snap) => sendSnapshot(snap));
+          const timer = setInterval(() => {
+            try {
+              controller.enqueue(encoder.encode(": keepalive\n\n"));
+            } catch {
+              // Stream closed
+            }
+          }, 8000);
+          cleanup = () => {
+            clearInterval(timer);
+            unsub();
+          };
+        },
+        cancel() {
+          cleanup?.();
+          cleanup = null;
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache, no-transform",
+          Connection: "keep-alive",
+          ...corsHeaders(),
+        },
+      });
     }
 
     try {
@@ -106,13 +153,51 @@ export function createApp(config: ServerConfig) {
         const limit = Number(url.searchParams.get("limit") || 50);
         const offset = Number(url.searchParams.get("offset") || 0);
         const query = url.searchParams.get("q") || undefined;
-        return jsonResponse(store.listVoiceLogs(limit, offset, query));
+        const mode = url.searchParams.get("mode") || undefined;
+        const onlyPending = url.searchParams.get("only_pending") === "true";
+        return jsonResponse(store.listVoiceLogs(limit, offset, query, mode, onlyPending));
+      }
+
+      if (req.method === "DELETE" && path.startsWith("/api/v1/logs/")) {
+        const idStr = path.slice("/api/v1/logs/".length);
+        const id = Number(idStr);
+        if (!Number.isInteger(id) || id <= 0) {
+          return errorResponse("Invalid voice log id.", 400);
+        }
+        const deleted = store.deleteVoiceLog(id);
+        if (!deleted) {
+          return errorResponse(`Voice log ${id} not found.`, 404);
+        }
+        return jsonResponse({ ok: true, id });
+      }
+
+      if (req.method === "GET" && path === "/api/v1/overview") {
+        return jsonResponse(engine.getOverview());
+      }
+
+      if (req.method === "GET" && path === "/api/v1/memories/search") {
+        const query = url.searchParams.get("q") || "";
+        const limit = Number(url.searchParams.get("limit") || 16);
+        return jsonResponse(await engine.searchMemories(query, limit));
+      }
+
+      if (req.method === "GET" && path === "/api/v1/synthesize/progress") {
+        return jsonResponse(engine.getProgressSnapshot());
+      }
+
+      if (req.method === "POST" && path === "/api/v1/synthesize/start") {
+        const body = await readJsonBody<{ batch_limit?: number; drain_all?: boolean }>(req);
+        const limit = typeof body.batch_limit === "number" ? body.batch_limit : 40;
+        const drainAll = body.drain_all !== undefined ? Boolean(body.drain_all) : true;
+        return jsonResponse(engine.startBackgroundSynthesis(limit, drainAll));
       }
 
       if (req.method === "POST" && path === "/api/v1/synthesize") {
-        const body = await readJsonBody<{ batch_limit?: number }>(req);
+        const body = await readJsonBody<{ batch_limit?: number; drain_all?: boolean }>(req);
         const limit = typeof body.batch_limit === "number" ? body.batch_limit : 40;
-        return jsonResponse(await engine.synthesizePending(limit));
+        return jsonResponse(
+          await engine.synthesizePending(limit, { drainAll: Boolean(body.drain_all) })
+        );
       }
 
       if (req.method === "POST" && path === "/api/v1/ask") {
@@ -176,6 +261,7 @@ if (import.meta.main) {
   const server = Bun.serve({
     hostname: config.host,
     port: config.port,
+    idleTimeout: 120,
     fetch: handler,
   });
   console.log(

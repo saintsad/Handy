@@ -1105,6 +1105,26 @@
         "tierVolatile": "Volatile",
         "vectorIndexed": "Vector",
         "importanceBadge": "Importance {{score}}/10"
+      },
+      "server": {
+        "groupTitle": "Home Server Sync (Optional)",
+        "enableTitle": "Use Unified Digital Self Server",
+        "enableDescription": "When off, Handy2 runs standalone on this device. When on, voice logs automatically upload to your Home Server so desktop and mobile share one unified Digital Self for synthesis and Q&A.",
+        "urlTitle": "Server Connection",
+        "urlDescription": "Enter your Digital Self Home Server URL, optional Bearer API token, and device ID.",
+        "urlPlaceholder": "Server URL (e.g. http://127.0.0.1:8790)",
+        "tokenPlaceholder": "API Token (optional)",
+        "deviceIdPlaceholder": "Device ID (optional, e.g. macbook-pro)",
+        "modeUnified": "Unified Server Mode",
+        "modeLocal": "Local Standalone Mode",
+        "saveButton": "Save",
+        "saved": "Home Server settings saved.",
+        "testButton": "Test Connection",
+        "testingButton": "Testing...",
+        "syncButton": "Push Local Logs ({{count}})",
+        "syncingButton": "Syncing...",
+        "connectedSummary": "Connected · LLM: {{provider}} · {{logs}} logs · {{memories}} memories",
+        "syncDone": "Synced to server: {{uploaded}} uploaded, {{duplicates}} already on server."
       }
     }
   },

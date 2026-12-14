@@ -318,35 +318,109 @@ export class DigitalSelfStore {
     };
   }
 
-  public listVoiceLogs(limit = 50, offset = 0, query?: string): { entries: VoiceLogRecord[]; total: number } {
+  public listVoiceLogs(
+    limit = 50,
+    offset = 0,
+    query?: string,
+    mode?: string,
+    onlyPending = false
+  ): {
+    entries: Array<VoiceLogRecord & { memory: MemoryFragmentRecord | null }>;
+    total: number;
+    total_count: number;
+    has_more: boolean;
+  } {
     const safeLimit = Math.max(1, Math.min(200, limit));
     const safeOffset = Math.max(0, offset);
     const trimmedQuery = query?.trim();
+    const trimmedMode = mode?.trim();
 
+    const conditions: string[] = [];
+    const params: Array<string | number> = [];
+
+    if (onlyPending) {
+      conditions.push("v.synthesized = 0");
+    }
+    if (trimmedMode && trimmedMode !== "all") {
+      params.push(trimmedMode);
+      conditions.push(`v.mode = ?${params.length}`);
+    }
     if (trimmedQuery) {
       const pattern = `%${trimmedQuery}%`;
-      const totalRow = this.db
-        .prepare(
-          `SELECT COUNT(*) AS cnt FROM voice_logs
-           WHERE raw_text LIKE ?1 OR COALESCE(processed_text, '') LIKE ?1 OR COALESCE(edited_text, '') LIKE ?1`
-        )
-        .get(pattern) as { cnt: number };
-      const rows = this.db
-        .prepare(
-          `SELECT * FROM voice_logs
-           WHERE raw_text LIKE ?1 OR COALESCE(processed_text, '') LIKE ?1 OR COALESCE(edited_text, '') LIKE ?1
-           ORDER BY timestamp DESC, id DESC
-           LIMIT ?2 OFFSET ?3`
-        )
-        .all(pattern, safeLimit, safeOffset) as Array<Record<string, unknown>>;
-      return { entries: rows.map((r) => this.mapVoiceLog(r)), total: totalRow.cnt };
+      params.push(pattern);
+      const pIdx = params.length;
+      conditions.push(
+        `(v.raw_text LIKE ?${pIdx} OR COALESCE(v.processed_text, '') LIKE ?${pIdx} OR COALESCE(v.edited_text, '') LIKE ?${pIdx} OR COALESCE(v.active_app, '') LIKE ?${pIdx} OR COALESCE(m.summary, '') LIKE ?${pIdx})`
+      );
     }
 
-    const totalRow = this.db.prepare("SELECT COUNT(*) AS cnt FROM voice_logs").get() as { cnt: number };
+    const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+
+    const totalRow = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM voice_logs v
+         LEFT JOIN memory_fragments m ON m.voice_log_id = v.id
+         ${whereSql}`
+      )
+      .get(...params) as { cnt: number };
+
+    const fetchLimit = safeLimit + 1;
     const rows = this.db
-      .prepare("SELECT * FROM voice_logs ORDER BY timestamp DESC, id DESC LIMIT ?1 OFFSET ?2")
-      .all(safeLimit, safeOffset) as Array<Record<string, unknown>>;
-    return { entries: rows.map((r) => this.mapVoiceLog(r)), total: totalRow.cnt };
+      .prepare(
+        `SELECT v.*,
+                m.id AS mf_id, m.voice_log_id AS mf_voice_log_id, m.created_at AS mf_created_at,
+                m.last_accessed AS mf_last_accessed, m.importance AS mf_importance,
+                m.category AS mf_category, m.memory_tier AS mf_memory_tier, m.decay_rate AS mf_decay_rate,
+                m.summary AS mf_summary, m.facts_json AS mf_facts_json, m.emotion AS mf_emotion,
+                m.preferences_json AS mf_preferences_json, m.keywords_json AS mf_keywords_json,
+                m.embedding_model AS mf_embedding_model, m.embedding_json AS mf_embedding_json
+         FROM voice_logs v
+         LEFT JOIN memory_fragments m ON m.voice_log_id = v.id
+         ${whereSql}
+         ORDER BY v.timestamp DESC, v.id DESC
+         LIMIT ?${params.length + 1} OFFSET ?${params.length + 2}`
+      )
+      .all(...params, fetchLimit, safeOffset) as Array<Record<string, unknown>>;
+
+    const hasMore = rows.length > safeLimit;
+    const sliced = hasMore ? rows.slice(0, safeLimit) : rows;
+    const entries = sliced.map((r) => {
+      const log = this.mapVoiceLog(r);
+      const memory =
+        r.mf_id !== null && r.mf_id !== undefined
+          ? this.mapMemoryFragment({
+              id: r.mf_id,
+              voice_log_id: r.mf_voice_log_id,
+              created_at: r.mf_created_at,
+              last_accessed: r.mf_last_accessed,
+              importance: r.mf_importance,
+              category: r.mf_category,
+              memory_tier: r.mf_memory_tier,
+              decay_rate: r.mf_decay_rate,
+              summary: r.mf_summary,
+              facts_json: r.mf_facts_json,
+              emotion: r.mf_emotion,
+              preferences_json: r.mf_preferences_json,
+              keywords_json: r.mf_keywords_json,
+              embedding_model: r.mf_embedding_model,
+              embedding_json: r.mf_embedding_json,
+            })
+          : null;
+      return { ...log, memory };
+    });
+
+    return {
+      entries,
+      total: totalRow.cnt,
+      total_count: totalRow.cnt,
+      has_more: hasMore,
+    };
+  }
+
+  public deleteVoiceLog(id: number): boolean {
+    const info = this.db.prepare("DELETE FROM voice_logs WHERE id = ?1").run(id);
+    return info.changes > 0;
   }
 
   public listPendingVoiceLogs(limit = 40): VoiceLogRecord[] {
@@ -354,6 +428,23 @@ export class DigitalSelfStore {
       .prepare("SELECT * FROM voice_logs WHERE synthesized = 0 ORDER BY timestamp ASC, id ASC LIMIT ?1")
       .all(Math.max(1, Math.min(200, limit))) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapVoiceLog(r));
+  }
+
+  public getExistingFragmentStatusMap(logIds: number[]): Map<number, boolean> {
+    const map = new Map<number, boolean>();
+    if (logIds.length === 0) return map;
+    const placeholders = logIds.map((_, idx) => `?${idx + 1}`).join(", ");
+    const rows = this.db
+      .prepare(
+        `SELECT voice_log_id, embedding_json IS NOT NULL AS has_emb
+         FROM memory_fragments
+         WHERE voice_log_id IN (${placeholders})`
+      )
+      .all(...logIds) as Array<{ voice_log_id: number; has_emb: number }>;
+    for (const row of rows) {
+      map.set(Number(row.voice_log_id), Number(row.has_emb) === 1);
+    }
+    return map;
   }
 
   public upsertMemoryFragment(params: {
@@ -575,14 +666,20 @@ export class DigitalSelfStore {
   public getStats(): {
     total_logs: number;
     pending_logs: number;
+    total_words: number;
     total_memories: number;
     core_memories: number;
     synthesis_count: number;
+    last_synthesis_at: number | null;
   } {
-    const totalLogs = (this.db.prepare("SELECT COUNT(*) AS cnt FROM voice_logs").get() as { cnt: number }).cnt;
-    const pendingLogs = (
-      this.db.prepare("SELECT COUNT(*) AS cnt FROM voice_logs WHERE synthesized = 0").get() as { cnt: number }
-    ).cnt;
+    const logsAgg = this.db
+      .prepare(
+        `SELECT COUNT(*) AS total_logs,
+                COALESCE(SUM(CASE WHEN synthesized = 0 THEN 1 ELSE 0 END), 0) AS pending_logs,
+                COALESCE(SUM(word_count), 0) AS total_words
+         FROM voice_logs`
+      )
+      .get() as { total_logs: number; pending_logs: number; total_words: number };
     const totalMemories = (
       this.db.prepare("SELECT COUNT(*) AS cnt FROM memory_fragments").get() as { cnt: number }
     ).cnt;
@@ -591,14 +688,64 @@ export class DigitalSelfStore {
         cnt: number;
       }
     ).cnt;
-    const synthesisCount = (this.db.prepare("SELECT COUNT(*) AS cnt FROM syntheses").get() as { cnt: number }).cnt;
+    const synthAgg = this.db
+      .prepare("SELECT COUNT(*) AS cnt, MAX(created_at) AS last_at FROM syntheses")
+      .get() as { cnt: number; last_at: number | null };
     return {
-      total_logs: totalLogs,
-      pending_logs: pendingLogs,
+      total_logs: logsAgg.total_logs,
+      pending_logs: logsAgg.pending_logs,
+      total_words: logsAgg.total_words,
       total_memories: totalMemories,
       core_memories: coreMemories,
-      synthesis_count: synthesisCount,
+      synthesis_count: synthAgg.cnt,
+      last_synthesis_at: synthAgg.last_at ?? null,
     };
+  }
+
+  public getMemoryStats(): {
+    total_fragments: number;
+    embedded_fragments: number;
+    core_count: number;
+    standard_count: number;
+    volatile_count: number;
+  } {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS total_fragments,
+                COALESCE(SUM(CASE WHEN embedding_json IS NOT NULL THEN 1 ELSE 0 END), 0) AS embedded_fragments,
+                COALESCE(SUM(CASE WHEN memory_tier = 'core' THEN 1 ELSE 0 END), 0) AS core_count,
+                COALESCE(SUM(CASE WHEN memory_tier = 'standard' THEN 1 ELSE 0 END), 0) AS standard_count,
+                COALESCE(SUM(CASE WHEN memory_tier = 'volatile' THEN 1 ELSE 0 END), 0) AS volatile_count
+         FROM memory_fragments`
+      )
+      .get() as {
+      total_fragments: number;
+      embedded_fragments: number;
+      core_count: number;
+      standard_count: number;
+      volatile_count: number;
+    };
+    return row;
+  }
+
+  public getRecentSyntheses(limit = 10): SynthesisRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, created_at, local_date, log_count, provider_label, model_name, digest_markdown
+         FROM syntheses
+         ORDER BY id DESC
+         LIMIT ?1`
+      )
+      .all(limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: Number(r.id),
+      created_at: Number(r.created_at),
+      local_date: String(r.local_date),
+      log_count: Number(r.log_count),
+      provider_label: String(r.provider_label),
+      model_name: String(r.model_name),
+      digest_markdown: String(r.digest_markdown),
+    }));
   }
 
   private mapVoiceLog(row: Record<string, unknown>): VoiceLogRecord {

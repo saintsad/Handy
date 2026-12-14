@@ -628,6 +628,19 @@ pub struct AppSettings {
     /// Hybrid retrieval weight w3: normalized importance score (1..10).
     #[serde(default = "default_digital_self_rank_w_importance")]
     pub digital_self_rank_w_importance: f64,
+    /// Optional unified Home Server integration: when enabled, logs sync to the server and
+    /// overview/synthesis/Ask Digital Self run against the unified server dataset.
+    #[serde(default)]
+    pub digital_self_server_enabled: bool,
+    /// Base URL of the Digital Self Home Server (e.g. http://127.0.0.1:8790).
+    #[serde(default = "default_digital_self_server_url")]
+    pub digital_self_server_url: String,
+    /// Optional Bearer API token for the Digital Self Home Server.
+    #[serde(default)]
+    pub digital_self_server_token: String,
+    /// Optional stable device identifier reported to the Home Server.
+    #[serde(default)]
+    pub digital_self_device_id: String,
 }
 
 fn default_model() -> String {
@@ -698,6 +711,10 @@ fn default_digital_self_rank_w_recency() -> f64 {
 
 fn default_digital_self_rank_w_importance() -> f64 {
     0.20
+}
+
+fn default_digital_self_server_url() -> String {
+    "http://127.0.0.1:8790".to_string()
 }
 
 fn default_digital_self_synthesis_prompt() -> String {
@@ -1272,6 +1289,10 @@ pub fn get_default_settings() -> AppSettings {
         digital_self_rank_w_vector: default_digital_self_rank_w_vector(),
         digital_self_rank_w_recency: default_digital_self_rank_w_recency(),
         digital_self_rank_w_importance: default_digital_self_rank_w_importance(),
+        digital_self_server_enabled: false,
+        digital_self_server_url: default_digital_self_server_url(),
+        digital_self_server_token: String::new(),
+        digital_self_device_id: String::new(),
     }
 }
 

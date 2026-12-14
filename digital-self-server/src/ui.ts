@@ -160,6 +160,46 @@ export function renderWebConsoleHtml(hasAuthToken: boolean): string {
     .badge.pending { color: var(--warn); background: #332710; }
     .status { font-size: 12px; color: var(--muted); min-height: 18px; }
     code { background: var(--panel-2); padding: 2px 6px; border-radius: 5px; font-size: 12px; }
+    .progress-panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 16px;
+      margin-bottom: 18px;
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .progress-panel.visible { display: flex; }
+    .progress-top {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+    }
+    .progress-track {
+      width: 100%;
+      height: 10px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--accent), var(--accent-2));
+      transition: width 0.2s ease;
+    }
+    .progress-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      font-size: 12px;
+      color: var(--muted);
+    }
   </style>
 </head>
 <body>
@@ -176,7 +216,8 @@ export function renderWebConsoleHtml(hasAuthToken: boolean): string {
             : `<span class="badge done">Dev Auth Off</span>`
         }
         <button class="secondary" onclick="refreshAll()">새로고침</button>
-        <button class="green" id="synthBtn" onclick="runSynthesize()">미처리 로그 학습/통합</button>
+        <button class="secondary" id="synthBatchBtn" onclick="runSynthesize(false)">1배치 학습 (40건)</button>
+        <button class="green" id="synthAllBtn" onclick="runSynthesize(true)">전체 대기열 연속 학습</button>
       </div>
     </header>
 
@@ -186,6 +227,24 @@ export function renderWebConsoleHtml(hasAuthToken: boolean): string {
       <div class="stat"><div class="label">기억 파편</div><div class="val" id="stMem">-</div></div>
       <div class="stat"><div class="label">코어 기억 (Core)</div><div class="val" id="stCore">-</div></div>
       <div class="stat"><div class="label">통합 횟수</div><div class="val" id="stSynth">-</div></div>
+    </div>
+
+    <div class="progress-panel" id="progressPanel">
+      <div class="progress-top">
+        <div>
+          <span class="badge" id="progPhaseBadge">대기</span>
+          <strong id="progMsg" style="margin-left: 6px;">-</strong>
+        </div>
+        <div id="progPct" style="font-weight: 700; color: var(--accent-2);">0%</div>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill" id="progFill"></div>
+      </div>
+      <div class="progress-meta">
+        <span id="progOverall">전체: 0 / 0</span>
+        <span id="progBatch">배치: 0 / 0 (현재 0 / 0)</span>
+        <span id="progCounts">추출: 0 · 임베딩: 0 · 재사용: 0</span>
+      </div>
     </div>
 
     <div class="grid">
@@ -351,20 +410,93 @@ export function renderWebConsoleHtml(hasAuthToken: boolean): string {
       }
     }
 
-    async function runSynthesize() {
-      const btn = document.getElementById("synthBtn");
-      btn.disabled = true;
-      btn.textContent = "학습/통합 중...";
+    let wasRunning = false;
+    let eventSource = null;
+
+    function applyStats(stats) {
+      if (!stats) return;
+      document.getElementById("stLogs").textContent = stats.total_logs;
+      document.getElementById("stPending").textContent = stats.pending_logs;
+      document.getElementById("stMem").textContent = stats.total_memories;
+      document.getElementById("stCore").textContent = stats.core_memories;
+      document.getElementById("stSynth").textContent = stats.synthesis_count;
+    }
+
+    function applyProgress(p) {
+      if (!p) return;
+      const panel = document.getElementById("progressPanel");
+      const batchBtn = document.getElementById("synthBatchBtn");
+      const allBtn = document.getElementById("synthAllBtn");
+      batchBtn.disabled = Boolean(p.running);
+      allBtn.disabled = Boolean(p.running);
+
+      if (p.running || p.phase === "done" || p.phase === "error") {
+        panel.classList.add("visible");
+      }
+
+      const pct = p.overall_target > 0
+        ? Math.min(100, Math.round((p.overall_completed / p.overall_target) * 100))
+        : (p.phase === "done" ? 100 : 0);
+
+      document.getElementById("progFill").style.width = pct + "%";
+      document.getElementById("progPct").textContent = pct + "%";
+      document.getElementById("progMsg").textContent = p.last_message || "-";
+      document.getElementById("progOverall").textContent =
+        "전체 진행: " + p.overall_completed + " / " + p.overall_target + " (남은 대기: " + p.remaining_pending + ")";
+      document.getElementById("progBatch").textContent =
+        "배치: " + p.batch_index + " / " + p.total_batches + " (현재 " + p.batch_completed + " / " + p.batch_total + ")";
+      document.getElementById("progCounts").textContent =
+        "신규 추출: " + p.extracted_count + " · 임베딩: " + p.embedded_count + " · 재사용: " + p.reused_count;
+
+      const badge = document.getElementById("progPhaseBadge");
+      badge.className = "badge " + (p.running ? "pending" : p.phase === "done" ? "done" : "");
+      badge.textContent = p.phase === "extracting"
+        ? "파편 추출 중"
+        : p.phase === "merging_persona"
+          ? "Persona 통합 중"
+          : p.phase === "done"
+            ? "완료"
+            : p.phase === "error"
+              ? "오류"
+              : "대기";
+
+      if (wasRunning && !p.running) {
+        void refreshAll();
+      }
+      wasRunning = Boolean(p.running);
+    }
+
+    function connectEvents() {
+      if (eventSource) {
+        eventSource.close();
+        eventSource = null;
+      }
+      const tokenEl = document.getElementById("tokenInput");
+      const token = tokenEl ? tokenEl.value.trim() : "";
+      const url = token ? "/api/v1/events?token=" + encodeURIComponent(token) : "/api/v1/events";
+      eventSource = new EventSource(url);
+      eventSource.addEventListener("progress", (ev) => {
+        try {
+          const data = JSON.parse(ev.data);
+          applyStats(data.stats);
+          applyProgress(data.progress);
+        } catch {}
+      });
+    }
+
+    async function runSynthesize(drainAll) {
       try {
-        const res = await api("/api/v1/synthesize", { method: "POST", body: "{}" });
-        document.getElementById("captureStatus").textContent =
-          "통합 완료: " + res.synthesized_logs + "건 처리";
-        await refreshAll();
+        const res = await api("/api/v1/synthesize/start", {
+          method: "POST",
+          body: JSON.stringify({ drain_all: Boolean(drainAll), batch_limit: 40 }),
+        });
+        applyStats(res.stats);
+        applyProgress(res.progress);
+        document.getElementById("captureStatus").textContent = res.started
+          ? (drainAll ? "전체 대기열 연속 학습을 시작했습니다." : "1배치 학습을 시작했습니다.")
+          : "이미 학습 통합이 진행 중입니다.";
       } catch (err) {
-        document.getElementById("captureStatus").textContent = "통합 실패: " + err.message;
-      } finally {
-        btn.disabled = false;
-        btn.textContent = "미처리 로그 학습/통합";
+        document.getElementById("captureStatus").textContent = "통합 시작 실패: " + err.message;
       }
     }
 
@@ -440,6 +572,11 @@ export function renderWebConsoleHtml(hasAuthToken: boolean): string {
     }
 
     refreshAll();
+    connectEvents();
+    const tokenEl = document.getElementById("tokenInput");
+    if (tokenEl) {
+      tokenEl.addEventListener("change", connectEvents);
+    }
   </script>
 </body>
 </html>`;

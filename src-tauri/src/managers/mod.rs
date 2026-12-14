@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod dictionary;
 pub mod digital_self;
+pub mod digital_self_server;
 pub mod gguf_meta;
 pub mod history;
 pub mod model;

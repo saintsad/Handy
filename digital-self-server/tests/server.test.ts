@@ -164,5 +164,90 @@ describe("digital-self-server API", () => {
     expect(snap.stats.total_logs).toBe(3);
     expect(snap.stats.pending_logs).toBe(1);
     expect(snap.stats.total_memories).toBe(2);
+
+    const ovRes = await handler(new Request("http://localhost/api/v1/overview"));
+    expect(ovRes.status).toBe(200);
+    const ov = (await ovRes.json()) as {
+      total_logs: number;
+      pending_logs: number;
+      memory_stats: { total_fragments: number };
+      recent_syntheses: unknown[];
+    };
+    expect(ov.total_logs).toBe(3);
+    expect(ov.pending_logs).toBe(1);
+    expect(ov.memory_stats.total_fragments).toBe(2);
+    expect(ov.recent_syntheses.length).toBe(1);
+
+    const searchRes = await handler(
+      new Request("http://localhost/api/v1/memories/search?q=안드로이드&limit=5")
+    );
+    expect(searchRes.status).toBe(200);
+    const searchHits = (await searchRes.json()) as Array<{ fragment: { summary: string } }>;
+    expect(searchHits.length).toBeGreaterThan(0);
+
+    const logsRes = await handler(
+      new Request("http://localhost/api/v1/logs?mode=dictation&only_pending=false&limit=10")
+    );
+    expect(logsRes.status).toBe(200);
+    const logsPage = (await logsRes.json()) as { entries: Array<{ id: number }>; total_count: number };
+    expect(logsPage.total_count).toBe(1);
+
+    const delRes = await handler(
+      new Request(`http://localhost/api/v1/logs/${logsPage.entries[0].id}`, { method: "DELETE" })
+    );
+    expect(delRes.status).toBe(200);
+  });
+
+  it("streams SSE progress and drains pending batches in background", async () => {
+    const { handler } = createTestHandler();
+
+    const ingestRes = await handler(
+      new Request("http://localhost/api/v1/logs/batch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          logs: [
+            { event_uuid: "bg-1", device_id: "mac", platform: "macos", raw_text: "첫 번째 배경 로그" },
+            { event_uuid: "bg-2", device_id: "mac", platform: "macos", raw_text: "두 번째 배경 로그" },
+          ],
+        }),
+      })
+    );
+    expect(ingestRes.status).toBe(200);
+
+    const sseRes = await handler(new Request("http://localhost/api/v1/events"));
+    expect(sseRes.status).toBe(200);
+    expect(sseRes.headers.get("content-type")).toContain("text/event-stream");
+    const reader = sseRes.body?.getReader();
+    const firstChunk = reader ? await reader.read() : null;
+    const chunkText = firstChunk?.value ? new TextDecoder().decode(firstChunk.value) : "";
+    expect(chunkText).toContain("event: progress");
+    await reader?.cancel();
+
+    const startRes = await handler(
+      new Request("http://localhost/api/v1/synthesize/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ batch_limit: 1, drain_all: true }),
+      })
+    );
+    expect(startRes.status).toBe(200);
+    const startJson = (await startRes.json()) as { started: boolean };
+    expect(startJson.started).toBe(true);
+
+    // Wait briefly for offline background synthesis to drain both 1-log batches
+    let finalProgress = { running: true, phase: "idle", overall_completed: 0, remaining_pending: 2 };
+    for (let i = 0; i < 20; i++) {
+      const progRes = await handler(new Request("http://localhost/api/v1/synthesize/progress"));
+      const progJson = (await progRes.json()) as { progress: typeof finalProgress };
+      finalProgress = progJson.progress;
+      if (!finalProgress.running && finalProgress.phase === "done") break;
+      await Bun.sleep(25);
+    }
+
+    expect(finalProgress.running).toBe(false);
+    expect(finalProgress.phase).toBe("done");
+    expect(finalProgress.overall_completed).toBe(2);
+    expect(finalProgress.remaining_pending).toBe(0);
   });
 });

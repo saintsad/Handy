@@ -1207,34 +1207,70 @@ impl ShortcutAction for TranscribeAction {
                                         let cfg = get_settings(&ah);
                                         let auto_every = cfg.digital_self_auto_synthesize_every;
                                         let auto_extract = cfg.digital_self_auto_extract;
-                                        let will_auto_synthesize = auto_every > 0
-                                            && dsm.pending_count().unwrap_or(0)
-                                                >= auto_every as i64;
+                                        if let Some((srv_url, srv_token, _)) = dsm.server_config() {
+                                            let dsm_bg = Arc::clone(&dsm);
+                                            tauri::async_runtime::spawn(async move {
+                                                if let Err(e) =
+                                                    dsm_bg.sync_pending_logs_to_server().await
+                                                {
+                                                    debug!(
+                                                        "Background Digital Self server sync skipped: {}",
+                                                        e
+                                                    );
+                                                    return;
+                                                }
+                                                if auto_every > 0 {
+                                                    if let Ok(status) =
+                                                        crate::managers::digital_self_server::health_check(
+                                                            &srv_url,
+                                                            &srv_token,
+                                                        )
+                                                        .await
+                                                    {
+                                                        if status.pending_logs >= auto_every as i64
+                                                        {
+                                                            if let Err(e) =
+                                                                dsm_bg.synthesize_pending_logs().await
+                                                            {
+                                                                debug!(
+                                                                    "Background Digital Self server synthesis skipped: {}",
+                                                                    e
+                                                                );
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            });
+                                        } else {
+                                            let will_auto_synthesize = auto_every > 0
+                                                && dsm.pending_count().unwrap_or(0)
+                                                    >= auto_every as i64;
 
-                                        if will_auto_synthesize {
-                                            let dsm_bg = Arc::clone(&dsm);
-                                            tauri::async_runtime::spawn(async move {
-                                                if let Err(e) =
-                                                    dsm_bg.synthesize_pending_logs().await
-                                                {
-                                                    debug!(
-                                                        "Background Digital Self auto-synthesis skipped: {}",
-                                                        e
-                                                    );
-                                                }
-                                            });
-                                        } else if auto_extract {
-                                            let dsm_bg = Arc::clone(&dsm);
-                                            tauri::async_runtime::spawn(async move {
-                                                if let Err(e) =
-                                                    dsm_bg.enrich_voice_log(&entry).await
-                                                {
-                                                    debug!(
-                                                        "Background short-term memory extraction skipped: {}",
-                                                        e
-                                                    );
-                                                }
-                                            });
+                                            if will_auto_synthesize {
+                                                let dsm_bg = Arc::clone(&dsm);
+                                                tauri::async_runtime::spawn(async move {
+                                                    if let Err(e) =
+                                                        dsm_bg.synthesize_pending_logs().await
+                                                    {
+                                                        debug!(
+                                                            "Background Digital Self auto-synthesis skipped: {}",
+                                                            e
+                                                        );
+                                                    }
+                                                });
+                                            } else if auto_extract {
+                                                let dsm_bg = Arc::clone(&dsm);
+                                                tauri::async_runtime::spawn(async move {
+                                                    if let Err(e) =
+                                                        dsm_bg.enrich_voice_log(&entry).await
+                                                    {
+                                                        debug!(
+                                                            "Background short-term memory extraction skipped: {}",
+                                                            e
+                                                        );
+                                                    }
+                                                });
+                                            }
                                         }
                                     }
                                     Ok(None) => {}

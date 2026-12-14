@@ -22,6 +22,7 @@ import {
   events,
   type DigitalSelfOverview,
   type MemoryTier,
+  type ServerHealthStatus,
   type VoiceLogEntry,
 } from "@/bindings";
 import { useSettings } from "@/hooks/useSettings";
@@ -200,6 +201,36 @@ export const DigitalSelfSettings: React.FC = () => {
   const synthesisPromptSetting =
     getSetting("digital_self_synthesis_prompt") ?? "";
 
+  const serverEnabled = getSetting("digital_self_server_enabled") ?? false;
+  const serverUrlSetting =
+    getSetting("digital_self_server_url") ?? "http://127.0.0.1:8790";
+  const serverTokenSetting = getSetting("digital_self_server_token") ?? "";
+  const serverDeviceIdSetting = getSetting("digital_self_device_id") ?? "";
+
+  const [serverUrlDraft, setServerUrlDraft] = useState(serverUrlSetting);
+  const [serverTokenDraft, setServerTokenDraft] = useState(serverTokenSetting);
+  const [serverDeviceIdDraft, setServerDeviceIdDraft] = useState(
+    serverDeviceIdSetting,
+  );
+  const [testingServer, setTestingServer] = useState(false);
+  const [syncingServer, setSyncingServer] = useState(false);
+  const [serverStatus, setServerStatus] = useState<ServerHealthStatus | null>(
+    null,
+  );
+  const [localUnsyncedCount, setLocalUnsyncedCount] = useState<number>(0);
+
+  useEffect(() => {
+    setServerUrlDraft(serverUrlSetting);
+  }, [serverUrlSetting]);
+
+  useEffect(() => {
+    setServerTokenDraft(serverTokenSetting);
+  }, [serverTokenSetting]);
+
+  useEffect(() => {
+    setServerDeviceIdDraft(serverDeviceIdSetting);
+  }, [serverDeviceIdSetting]);
+
   useEffect(() => {
     setWVecDraft(rankWVector);
     setWRecDraft(rankWRecency);
@@ -223,7 +254,13 @@ export const DigitalSelfSettings: React.FC = () => {
   }, [synthesisPromptSetting]);
 
   const loadOverview = useCallback(async () => {
-    const res = await commands.getDigitalSelfOverview();
+    const [res, unsyncedRes] = await Promise.all([
+      commands.getDigitalSelfOverview(),
+      commands.getDigitalSelfLocalUnsyncedCount(),
+    ]);
+    if (unsyncedRes.status === "ok") {
+      setLocalUnsyncedCount(unsyncedRes.data);
+    }
     if (res.status === "ok") {
       setOverview(res.data);
       setPersonaDraft(res.data.persona_markdown);
@@ -432,6 +469,80 @@ export const DigitalSelfSettings: React.FC = () => {
     }
   };
 
+  const persistServerFields = async () => {
+    await Promise.all([
+      updateSetting("digital_self_server_url", serverUrlDraft.trim()),
+      updateSetting("digital_self_server_token", serverTokenDraft.trim()),
+      updateSetting("digital_self_device_id", serverDeviceIdDraft.trim()),
+    ]);
+  };
+
+  const handleToggleServerEnabled = async (enabled: boolean) => {
+    if (enabled) {
+      await persistServerFields();
+    }
+    await updateSetting("digital_self_server_enabled", enabled);
+    await Promise.all([loadOverview(), loadLogs(true, 0)]);
+  };
+
+  const handleSaveServerConfig = async () => {
+    await persistServerFields();
+    notify({ title: t("settings.digitalSelf.server.saved") });
+    if (serverEnabled) {
+      await Promise.all([loadOverview(), loadLogs(true, 0)]);
+    }
+  };
+
+  const handleTestServer = async () => {
+    if (testingServer) return;
+    setTestingServer(true);
+    try {
+      await persistServerFields();
+      const res = await commands.testDigitalSelfServer(
+        serverUrlDraft.trim(),
+        serverTokenDraft.trim(),
+      );
+      if (res.status === "ok") {
+        setServerStatus(res.data);
+        notify({
+          title: t("settings.digitalSelf.server.connectedSummary", {
+            provider: res.data.llm_provider,
+            logs: res.data.total_logs,
+            memories: res.data.total_memories,
+          }),
+        });
+      } else {
+        setServerStatus(null);
+        notify({ title: res.error });
+      }
+    } finally {
+      setTestingServer(false);
+    }
+  };
+
+  const handleSyncLocalToServer = async () => {
+    if (syncingServer) return;
+    setSyncingServer(true);
+    try {
+      await persistServerFields();
+      const res = await commands.syncDigitalSelfToServer();
+      if (res.status === "ok") {
+        setLocalUnsyncedCount(res.data.remaining_unsynced);
+        notify({
+          title: t("settings.digitalSelf.server.syncDone", {
+            uploaded: res.data.uploaded,
+            duplicates: res.data.duplicates,
+          }),
+        });
+        await Promise.all([loadOverview(), loadLogs(true, 0)]);
+      } else {
+        notify({ title: res.error });
+      }
+    } finally {
+      setSyncingServer(false);
+    }
+  };
+
   const tierLabel = (tier: MemoryTier) => {
     switch (tier) {
       case "core":
@@ -463,6 +574,99 @@ export const DigitalSelfSettings: React.FC = () => {
 
   return (
     <div className="max-w-3xl w-full mx-auto space-y-6 pb-8">
+      {/* Optional Home Server Unified Sync */}
+      <SettingsGroup title={t("settings.digitalSelf.server.groupTitle")}>
+        <ToggleSwitch
+          checked={serverEnabled}
+          onChange={(checked) => void handleToggleServerEnabled(checked)}
+          isUpdating={isUpdating("digital_self_server_enabled")}
+          label={t("settings.digitalSelf.server.enableTitle")}
+          description={t("settings.digitalSelf.server.enableDescription")}
+          descriptionMode="tooltip"
+          grouped={true}
+        />
+        <SettingContainer
+          title={t("settings.digitalSelf.server.urlTitle")}
+          description={t("settings.digitalSelf.server.urlDescription")}
+          descriptionMode="tooltip"
+          grouped={true}
+          layout="stacked"
+        >
+          <div className="space-y-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <Input
+                value={serverUrlDraft}
+                onChange={(e) => setServerUrlDraft(e.target.value)}
+                placeholder={t("settings.digitalSelf.server.urlPlaceholder")}
+                className="w-full font-mono text-xs"
+              />
+              <Input
+                type="password"
+                value={serverTokenDraft}
+                onChange={(e) => setServerTokenDraft(e.target.value)}
+                placeholder={t("settings.digitalSelf.server.tokenPlaceholder")}
+                className="w-full font-mono text-xs"
+              />
+            </div>
+            <Input
+              value={serverDeviceIdDraft}
+              onChange={(e) => setServerDeviceIdDraft(e.target.value)}
+              placeholder={t("settings.digitalSelf.server.deviceIdPlaceholder")}
+              className="w-full font-mono text-xs"
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge variant={serverEnabled ? "primary" : "secondary"}>
+                  {serverEnabled
+                    ? t("settings.digitalSelf.server.modeUnified")
+                    : t("settings.digitalSelf.server.modeLocal")}
+                </Badge>
+                {serverStatus && (
+                  <span className="text-xs text-ink-3">
+                    {t("settings.digitalSelf.server.connectedSummary", {
+                      provider: serverStatus.llm_provider,
+                      logs: serverStatus.total_logs,
+                      memories: serverStatus.total_memories,
+                    })}
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => void handleSaveServerConfig()}
+                >
+                  {t("settings.digitalSelf.server.saveButton")}
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={testingServer || !serverUrlDraft.trim()}
+                  onClick={() => void handleTestServer()}
+                >
+                  {testingServer
+                    ? t("settings.digitalSelf.server.testingButton")
+                    : t("settings.digitalSelf.server.testButton")}
+                </Button>
+                <Button
+                  variant="primary-soft"
+                  size="sm"
+                  disabled={syncingServer || !serverEnabled}
+                  onClick={() => void handleSyncLocalToServer()}
+                >
+                  {syncingServer
+                    ? t("settings.digitalSelf.server.syncingButton")
+                    : t("settings.digitalSelf.server.syncButton", {
+                        count: localUnsyncedCount,
+                      })}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </SettingContainer>
+      </SettingsGroup>
+
       {/* AI / Gemini Connection */}
       <SettingsGroup title={t("settings.digitalSelf.llmGroupTitle")}>
         <SettingContainer

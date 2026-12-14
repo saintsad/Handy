@@ -11,6 +11,13 @@ export interface LlmResult {
   text: string;
 }
 
+export interface LlmCompleteOptions {
+  modelOverride?: string;
+  disableThinking?: boolean;
+}
+
+const thinkingRejectedModels = new Set<string>();
+
 export class LlmGateway {
   constructor(private readonly config: ServerConfig) {}
 
@@ -20,18 +27,26 @@ export class LlmGateway {
     return Boolean(this.config.llmApiKey);
   }
 
-  public async complete(messages: LlmChatMessage[], temperature = 0.3): Promise<LlmResult | null> {
+  public getShortTermModel(): string {
+    return this.config.shortTermModel || this.config.llmModel;
+  }
+
+  public async complete(
+    messages: LlmChatMessage[],
+    temperature = 0.3,
+    options?: LlmCompleteOptions
+  ): Promise<LlmResult | null> {
     if (!this.isConfigured()) {
       return null;
     }
 
     switch (this.config.llmProvider) {
       case "ollama":
-        return this.completeOllama(messages, temperature);
+        return this.completeOllama(messages, temperature, options?.modelOverride);
       case "openai":
-        return this.completeOpenAi(messages, temperature);
+        return this.completeOpenAi(messages, temperature, options?.modelOverride);
       case "gemini":
-        return this.completeGemini(messages, temperature);
+        return this.completeGemini(messages, temperature, options);
       default:
         return null;
     }
@@ -74,27 +89,38 @@ export class LlmGateway {
     }
 
     if (this.config.llmProvider === "gemini") {
-      const model = this.config.embeddingModel || "text-embedding-004";
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:embedContent?key=${encodeURIComponent(
-        this.config.llmApiKey
-      )}`;
+      const rawModel = this.config.embeddingModel || "gemini-embedding-2";
+      const modelId = rawModel.replace(/^models\//, "");
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+        modelId
+      )}:embedContent`;
       const res = await fetch(url, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: { parts: [{ text: trimmed }] } }),
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": this.config.llmApiKey,
+        },
+        body: JSON.stringify({
+          model: `models/${modelId}`,
+          content: { parts: [{ text: trimmed }] },
+        }),
       });
       if (!res.ok) return null;
       const json = (await res.json()) as { embedding?: { values?: number[] } };
       const vec = json.embedding?.values;
-      return Array.isArray(vec) ? { model, vector: vec } : null;
+      return Array.isArray(vec) ? { model: modelId, vector: vec } : null;
     }
 
     return null;
   }
 
-  private async completeOllama(messages: LlmChatMessage[], temperature: number): Promise<LlmResult> {
+  private async completeOllama(
+    messages: LlmChatMessage[],
+    temperature: number,
+    modelOverride?: string
+  ): Promise<LlmResult> {
     const base = (this.config.llmBaseUrl || "http://127.0.0.1:11434").replace(/\/$/, "");
-    const model = this.config.llmModel || "qwen2.5:7b";
+    const model = modelOverride || this.config.llmModel || "qwen2.5:7b";
     const res = await fetch(`${base}/api/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -104,6 +130,7 @@ export class LlmGateway {
         stream: false,
         options: { temperature },
       }),
+      signal: AbortSignal.timeout(45_000),
     });
     if (!res.ok) {
       throw new Error(`Ollama error ${res.status}: ${await res.text()}`);
@@ -116,9 +143,13 @@ export class LlmGateway {
     };
   }
 
-  private async completeOpenAi(messages: LlmChatMessage[], temperature: number): Promise<LlmResult> {
+  private async completeOpenAi(
+    messages: LlmChatMessage[],
+    temperature: number,
+    modelOverride?: string
+  ): Promise<LlmResult> {
     const base = (this.config.llmBaseUrl || "https://api.openai.com/v1").replace(/\/$/, "");
-    const model = this.config.llmModel || "gpt-4o-mini";
+    const model = modelOverride || this.config.llmModel || "gpt-4o-mini";
     const res = await fetch(`${base}/chat/completions`, {
       method: "POST",
       headers: {
@@ -130,6 +161,7 @@ export class LlmGateway {
         messages,
         temperature,
       }),
+      signal: AbortSignal.timeout(45_000),
     });
     if (!res.ok) {
       throw new Error(`OpenAI-compatible error ${res.status}: ${await res.text()}`);
@@ -144,8 +176,13 @@ export class LlmGateway {
     };
   }
 
-  private async completeGemini(messages: LlmChatMessage[], temperature: number): Promise<LlmResult> {
-    const model = this.config.llmModel || "gemini-2.5-flash";
+  private async completeGemini(
+    messages: LlmChatMessage[],
+    temperature: number,
+    options?: LlmCompleteOptions
+  ): Promise<LlmResult> {
+    const rawModel = options?.modelOverride || this.config.llmModel || "gemini-2.5-flash";
+    const model = rawModel.replace(/^models\//, "");
     const systemMsg = messages
       .filter((m) => m.role === "system")
       .map((m) => m.content)
@@ -157,21 +194,49 @@ export class LlmGateway {
         parts: [{ text: m.content }],
       }));
 
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
-      this.config.llmApiKey
-    )}`;
-    const body: Record<string, unknown> = {
-      contents,
-      generationConfig: { temperature },
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      model
+    )}:generateContent`;
+
+    const buildBody = (withThinkingOff: boolean) => {
+      const generationConfig: Record<string, unknown> = { temperature };
+      if (withThinkingOff) {
+        const lower = model.toLowerCase();
+        generationConfig.thinkingConfig = lower.includes("gemini-3")
+          ? { thinkingLevel: "minimal" }
+          : { thinkingBudget: 0 };
+      }
+      const body: Record<string, unknown> = { contents, generationConfig };
+      if (systemMsg) {
+        body.systemInstruction = { parts: [{ text: systemMsg }] };
+      }
+      return body;
     };
-    if (systemMsg) {
-      body.systemInstruction = { parts: [{ text: systemMsg }] };
-    }
-    const res = await fetch(url, {
+
+    const tryThinkingOff = Boolean(options?.disableThinking) && !thinkingRejectedModels.has(model);
+    let res = await fetch(url, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": this.config.llmApiKey,
+      },
+      body: JSON.stringify(buildBody(tryThinkingOff)),
+      signal: AbortSignal.timeout(45_000),
     });
+
+    if (res.status === 400 && tryThinkingOff) {
+      thinkingRejectedModels.add(model);
+      res = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": this.config.llmApiKey,
+        },
+        body: JSON.stringify(buildBody(false)),
+        signal: AbortSignal.timeout(45_000),
+      });
+    }
+
     if (!res.ok) {
       throw new Error(`Gemini error ${res.status}: ${await res.text()}`);
     }

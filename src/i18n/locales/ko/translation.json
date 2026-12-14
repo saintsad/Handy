@@ -1105,6 +1105,26 @@
         "tierVolatile": "휘발성",
         "vectorIndexed": "벡터",
         "importanceBadge": "중요도 {{score}}/10"
+      },
+      "server": {
+        "groupTitle": "홈서버 통합 연동 (선택 사항)",
+        "enableTitle": "통합 디지털 자아 서버 사용",
+        "enableDescription": "끄면 이 PC에서 단독으로 동작합니다. 켜면 음성 기록이 홈서버로 자동 업로드되어 PC와 모바일이 하나의 통합 디지털 자아로 학습되고 질문에도 통합 데이터로 응답합니다.",
+        "urlTitle": "서버 연결 정보",
+        "urlDescription": "디지털 자아 홈서버 주소, 선택적 API 토큰, 기기 식별자를 입력하세요.",
+        "urlPlaceholder": "서버 주소 (예: http://127.0.0.1:8790)",
+        "tokenPlaceholder": "API 토큰 (선택 사항)",
+        "deviceIdPlaceholder": "기기 ID (선택 사항, 예: macbook-pro)",
+        "modeUnified": "서버 통합 모드",
+        "modeLocal": "로컬 단독 모드",
+        "saveButton": "저장",
+        "saved": "홈서버 설정이 저장되었습니다.",
+        "testButton": "연결 테스트",
+        "testingButton": "확인 중...",
+        "syncButton": "로컬 로그 업로드 ({{count}})",
+        "syncingButton": "업로드 중...",
+        "connectedSummary": "연결됨 · LLM: {{provider}} · 로그 {{logs}}건 · 기억 {{memories}}건",
+        "syncDone": "서버 동기화 완료: 신규 {{uploaded}}건 업로드 (중복 제외 {{duplicates}}건)"
       }
     }
   },

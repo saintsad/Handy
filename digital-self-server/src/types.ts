@@ -104,6 +104,26 @@ export interface SynthesizeResult {
   persona_markdown: string;
 }
 
+export type SynthesisPhase = "idle" | "extracting" | "merging_persona" | "done" | "error";
+
+export interface SynthesisProgress {
+  running: boolean;
+  phase: SynthesisPhase;
+  batch_index: number;
+  total_batches: number;
+  batch_total: number;
+  batch_completed: number;
+  overall_target: number;
+  overall_completed: number;
+  extracted_count: number;
+  embedded_count: number;
+  reused_count: number;
+  remaining_pending: number;
+  started_at: number | null;
+  updated_at: number | null;
+  last_message: string;
+}
+
 export interface AskResult {
   question: string;
   answer: string;
@@ -149,5 +169,6 @@ export interface ServerConfig {
   llmBaseUrl: string;
   llmApiKey: string;
   llmModel: string;
+  shortTermModel: string;
   embeddingModel: string;
 }

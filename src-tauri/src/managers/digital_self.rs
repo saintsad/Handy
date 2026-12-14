@@ -8,14 +8,37 @@ use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
 
 use crate::llm_client;
+use crate::managers::digital_self_server::{self, RemoteVoiceLogItem, ServerSyncResult};
 use crate::managers::history::HistoryManager;
 use crate::settings::{get_settings, PostProcessApiFormat, APPLE_INTELLIGENCE_PROVIDER_ID};
+
+static EVENT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn next_event_uuid(timestamp: i64) -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let seq = EVENT_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("handy2-{}-{:08x}-{}", timestamp, nanos, seq)
+}
+
+fn current_platform_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(target_os = "windows") {
+        "windows"
+    } else {
+        "linux"
+    }
+}
 
 const DEFAULT_PERSONA_TEMPLATE: &str = "---\n\
 schema: digital-self/v1\n\
@@ -412,6 +435,31 @@ impl DigitalSelfManager {
             )?;
         }
 
+        let has_uuid_col: bool = conn.query_row(
+            "SELECT COUNT(*) > 0 FROM pragma_table_info('voice_logs') WHERE name = 'event_uuid'",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_uuid_col {
+            conn.execute("ALTER TABLE voice_logs ADD COLUMN event_uuid TEXT", [])?;
+        }
+        conn.execute(
+            "UPDATE voice_logs SET event_uuid = 'handy2-local-' || id WHERE event_uuid IS NULL OR event_uuid = ''",
+            [],
+        )?;
+
+        let has_synced_col: bool = conn.query_row(
+            "SELECT COUNT(*) > 0 FROM pragma_table_info('voice_logs') WHERE name = 'server_synced'",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_synced_col {
+            conn.execute(
+                "ALTER TABLE voice_logs ADD COLUMN server_synced INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+
         Ok(conn)
     }
 
@@ -581,6 +629,136 @@ impl DigitalSelfManager {
         Ok(count)
     }
 
+    /// Returns `(base_url, api_token, device_id)` when optional Home Server mode is enabled.
+    pub fn server_config(&self) -> Option<(String, String, String)> {
+        let settings = get_settings(&self.app_handle);
+        if !settings.digital_self_server_enabled {
+            return None;
+        }
+        let url = settings
+            .digital_self_server_url
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        if url.is_empty() {
+            return None;
+        }
+        let token = settings.digital_self_server_token.trim().to_string();
+        let device_id = {
+            let custom = settings.digital_self_device_id.trim();
+            if custom.is_empty() {
+                format!("handy2-{}", current_platform_label())
+            } else {
+                custom.to_string()
+            }
+        };
+        Some((url, token, device_id))
+    }
+
+    pub fn local_unsynced_count(&self) -> Result<i64> {
+        let conn = self.get_connection()?;
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM voice_logs WHERE COALESCE(server_synced, 0) = 0",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(count)
+    }
+
+    pub fn cache_persona_locally(&self, persona_markdown: &str) {
+        let trimmed = persona_markdown.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let export_dir = self.resolve_export_dir();
+        if self.ensure_export_structure(&export_dir).is_ok() {
+            if let Err(err) = fs::write(export_dir.join("persona.md"), format!("{trimmed}\n")) {
+                warn!("Failed to cache server persona.md locally: {}", err);
+            }
+        }
+    }
+
+    /// Uploads any local voice logs not yet synced to the configured Home Server.
+    /// Uses `event_uuid` deduplication on the server so retries are idempotent.
+    pub async fn sync_pending_logs_to_server(&self) -> Result<ServerSyncResult> {
+        let (url, token, device_id) = self
+            .server_config()
+            .ok_or_else(|| anyhow!("Digital Self Home Server sync is not enabled."))?;
+
+        let mut total_uploaded: i64 = 0;
+        let mut total_duplicates: i64 = 0;
+
+        loop {
+            let batch: Vec<(i64, RemoteVoiceLogItem)> = {
+                let conn = self.get_connection()?;
+                let mut stmt = conn.prepare(
+                    "SELECT id, COALESCE(event_uuid, 'handy2-local-' || id) AS event_uuid,
+                            timestamp, mode, raw_text, processed_text, language, active_app,
+                            audio_duration_ms
+                     FROM voice_logs
+                     WHERE COALESCE(server_synced, 0) = 0
+                     ORDER BY id ASC
+                     LIMIT 50",
+                )?;
+                let rows = stmt
+                    .query_map([], |row| {
+                        let id: i64 = row.get("id")?;
+                        let event_uuid: String = row.get("event_uuid")?;
+                        let timestamp: i64 = row.get("timestamp")?;
+                        let mode: String = row.get("mode")?;
+                        let raw_text: String = row.get("raw_text")?;
+                        let processed_text: Option<String> = row.get("processed_text")?;
+                        let language: Option<String> = row.get("language")?;
+                        let active_app: Option<String> = row.get("active_app")?;
+                        let audio_duration_ms: i64 = row.get("audio_duration_ms")?;
+                        Ok((
+                            id,
+                            RemoteVoiceLogItem {
+                                event_uuid,
+                                device_id: device_id.clone(),
+                                device_name: Some("Handy2 Desktop".to_string()),
+                                platform: current_platform_label().to_string(),
+                                timestamp,
+                                mode,
+                                raw_text,
+                                processed_text,
+                                language,
+                                active_app,
+                                audio_duration_ms,
+                            },
+                        ))
+                    })?
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                rows
+            };
+
+            if batch.is_empty() {
+                break;
+            }
+
+            let ids: Vec<i64> = batch.iter().map(|(id, _)| *id).collect();
+            let items: Vec<RemoteVoiceLogItem> = batch.into_iter().map(|(_, item)| item).collect();
+            let resp = digital_self_server::upload_logs_batch(&url, &token, items).await?;
+
+            total_uploaded += resp.inserted;
+            total_duplicates += resp.duplicates;
+
+            let conn = self.get_connection()?;
+            let mut mark_stmt =
+                conn.prepare("UPDATE voice_logs SET server_synced = 1 WHERE id = ?1")?;
+            for id in ids {
+                mark_stmt.execute(params![id])?;
+            }
+        }
+
+        let remaining_unsynced = self.local_unsynced_count().unwrap_or(0);
+        Ok(ServerSyncResult {
+            uploaded: total_uploaded,
+            duplicates: total_duplicates,
+            remaining_unsynced,
+        })
+    }
+
     pub fn record_voice_log(
         &self,
         mode: VoiceCaptureMode,
@@ -655,12 +833,13 @@ impl DigitalSelfManager {
         history_entry_id: Option<i64>,
     ) -> Result<VoiceLogEntry> {
         let conn = self.init_database_at(export_dir)?;
+        let event_uuid = next_event_uuid(timestamp);
         conn.execute(
             "INSERT INTO voice_logs (
                 timestamp, local_date, local_time, mode, raw_text, processed_text,
                 language, active_app, audio_duration_ms, word_count, synthesized, synthesis_id,
-                history_entry_id
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, NULL, ?11)",
+                history_entry_id, event_uuid, server_synced
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, NULL, ?11, ?12, 0)",
             params![
                 timestamp,
                 &local_date,
@@ -673,6 +852,7 @@ impl DigitalSelfManager {
                 audio_duration_ms,
                 word_count,
                 history_entry_id,
+                &event_uuid,
             ],
         )?;
         let id = conn.last_insert_rowid();
@@ -1015,6 +1195,25 @@ impl DigitalSelfManager {
         }
         let _guard = SynthesisGuard(&self.synthesis_in_progress);
 
+        if let Some((url, token, _)) = self.server_config() {
+            if let Err(err) = self.sync_pending_logs_to_server().await {
+                warn!(
+                    "Pre-synthesis sync of local logs to Home Server failed: {}",
+                    err
+                );
+            }
+            let result = digital_self_server::synthesize(&url, &token).await?;
+            self.cache_persona_locally(&result.persona_markdown);
+            if let Err(e) = (DigitalSelfUpdatePayload::Synthesized {
+                synthesis_id: result.synthesis.id,
+            })
+            .emit(&self.app_handle)
+            {
+                warn!("Failed to emit digital self synthesized event: {}", e);
+            }
+            return Ok(result);
+        }
+
         let mut total_synthesized_in_run: i64 = 0;
         let mut last_result: Option<SynthesisRunResult> = None;
 
@@ -1291,6 +1490,10 @@ impl DigitalSelfManager {
         let trimmed_q = question.trim();
         if trimmed_q.is_empty() {
             return Err(anyhow!("Question cannot be empty."));
+        }
+
+        if let Some((url, token, _)) = self.server_config() {
+            return digital_self_server::ask(&url, &token, trimmed_q).await;
         }
 
         let persona = self.read_persona_markdown()?;
@@ -1588,6 +1791,18 @@ impl DigitalSelfManager {
         let trimmed = query.trim();
         if trimmed.is_empty() {
             return Ok(Vec::new());
+        }
+
+        if let Some((url, token, _)) = self.server_config() {
+            match digital_self_server::search_memories(&url, &token, trimmed, limit).await {
+                Ok(results) => return Ok(results),
+                Err(err) => {
+                    warn!(
+                        "Home Server memory search failed, falling back to local DB: {}",
+                        err
+                    );
+                }
+            }
         }
 
         let settings = get_settings(&self.app_handle);

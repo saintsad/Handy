@@ -239,6 +239,14 @@ const settingUpdaters: {
     commands.updateDigitalSelfEmbeddingModel(value as string),
   digital_self_consolidation_model: (value) =>
     commands.updateDigitalSelfConsolidationModel(value as string),
+  digital_self_server_enabled: (value) =>
+    commands.updateDigitalSelfServerEnabled(value as boolean),
+  digital_self_server_url: (value) =>
+    commands.updateDigitalSelfServerUrl(value as string),
+  digital_self_server_token: (value) =>
+    commands.updateDigitalSelfServerToken(value as string),
+  digital_self_device_id: (value) =>
+    commands.updateDigitalSelfDeviceId(value as string),
 };
 
 export const useSettingsStore = create<SettingsStore>()(

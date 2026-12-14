@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { networkInterfaces } from "node:os";
 import { resolve } from "node:path";
 import { DigitalSelfStore } from "./db";
 import { DigitalSelfEngine } from "./engine";
@@ -64,10 +66,27 @@ async function readJsonBody<T>(req: Request): Promise<T> {
   return JSON.parse(text) as T;
 }
 
+function getLanUrls(port: number): string[] {
+  const urls: string[] = [];
+  const ifaces = networkInterfaces();
+  for (const entries of Object.values(ifaces)) {
+    for (const info of entries ?? []) {
+      if (info.family === "IPv4" && !info.internal) {
+        urls.push(`http://${info.address}:${port}`);
+      }
+    }
+  }
+  return urls;
+}
+
 export function createApp(config: ServerConfig) {
   const store = new DigitalSelfStore(config.dataDir);
   const llm = new LlmGateway(config);
   const engine = new DigitalSelfEngine(store, llm);
+  const apkPath = resolve(
+    import.meta.dir,
+    "../../mobile-android/app/build/outputs/apk/debug/app-debug.apk"
+  );
 
   const handler = async (req: Request): Promise<Response> => {
     const url = new URL(req.url);
@@ -78,9 +97,25 @@ export function createApp(config: ServerConfig) {
     }
 
     if (req.method === "GET" && path === "/") {
-      return new Response(renderWebConsoleHtml(Boolean(config.apiToken)), {
+      const lanUrls = getLanUrls(config.port);
+      const hasApk = existsSync(apkPath);
+      return new Response(renderWebConsoleHtml(Boolean(config.apiToken), lanUrls, hasApk), {
         status: 200,
         headers: { "Content-Type": "text/html; charset=utf-8" },
+      });
+    }
+
+    if (req.method === "GET" && path === "/download/android.apk") {
+      if (!existsSync(apkPath)) {
+        return errorResponse("Android APK not built yet at mobile-android/app/build/outputs/apk/debug/app-debug.apk", 404);
+      }
+      return new Response(Bun.file(apkPath), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/vnd.android.package-archive",
+          "Content-Disposition": 'attachment; filename="handy-digital-self.apk"',
+          ...corsHeaders(),
+        },
       });
     }
 
@@ -90,6 +125,8 @@ export function createApp(config: ServerConfig) {
         service: "digital-self-server",
         llm_provider: config.llmProvider,
         llm_configured: llm.isConfigured(),
+        lan_urls: getLanUrls(config.port),
+        apk_available: existsSync(apkPath),
         stats: store.getStats(),
       });
     }

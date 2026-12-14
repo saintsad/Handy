@@ -1,4 +1,9 @@
-export function renderWebConsoleHtml(hasAuthToken: boolean): string {
+export function renderWebConsoleHtml(
+  hasAuthToken: boolean,
+  lanUrls: string[] = [],
+  hasApk = false
+): string {
+  const primaryLanUrl = lanUrls[0] || "";
   return `<!doctype html>
 <html lang="ko">
 <head>
@@ -305,12 +310,17 @@ export function renderWebConsoleHtml(hasAuthToken: boolean): string {
         <button class="secondary" onclick="savePersona()">Persona 직접 저장</button>
       </h2>
       <textarea id="personaEditor" style="min-height: 220px; font-family: ui-monospace, monospace;"></textarea>
-      <div class="sub">
-        안드로이드 연동 엔드포인트:
-        <code>POST /api/v1/logs/batch</code> ·
-        <code>POST /api/v1/synthesize</code> ·
-        <code>POST /api/v1/chat</code> ·
-        <code>GET /api/v1/snapshot</code>
+      <div class="row" style="justify-content: space-between;">
+        <div class="sub">
+          안드로이드 연동 엔드포인트:
+          <code>${primaryLanUrl || "http://<맥IP>:8790"}</code>
+          · <code>POST /api/v1/logs/batch</code> · <code>POST /api/v1/chat</code>
+        </div>
+        ${
+          hasApk
+            ? `<a href="/download/android.apk" download="handy-digital-self.apk" style="text-decoration:none;"><button class="green" type="button">📱 Android APK 바로 다운로드</button></a>`
+            : `<span class="sub">Android APK 미빌드</span>`
+        }
       </div>
     </div>
   </div>

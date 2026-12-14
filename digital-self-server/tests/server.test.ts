@@ -41,9 +41,18 @@ describe("digital-self-server API", () => {
 
     const healthRes = await handler(new Request("http://localhost/health"));
     expect(healthRes.status).toBe(200);
-    const health = (await healthRes.json()) as { ok: boolean; llm_provider: string };
+    const health = (await healthRes.json()) as {
+      ok: boolean;
+      llm_provider: string;
+      apk_available: boolean;
+    };
     expect(health.ok).toBe(true);
     expect(health.llm_provider).toBe("none");
+    if (health.apk_available) {
+      const apkRes = await handler(new Request("http://localhost/download/android.apk"));
+      expect(apkRes.status).toBe(200);
+      expect(apkRes.headers.get("content-type")).toContain("android.package-archive");
+    }
   });
 
   it("enforces bearer token auth when API_TOKEN is set", async () => {

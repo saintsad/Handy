@@ -20,7 +20,7 @@
         android:paddingEnd="8dp"
         android:paddingBottom="18dp">
 
-        <!-- Top Toolbar Row (like keyboard suggestion/utility strip) -->
+        <!-- Top Toolbar Row -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -84,7 +84,7 @@
             android:textColor="#CBD5E1"
             android:textSize="12.5sp" />
 
-        <!-- Main Voice Input Key + Hold Toggle Keycap -->
+        <!-- Main Row: Voice Input Key + Done/Return Key -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -92,58 +92,104 @@
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
-            <TextView
+            <LinearLayout
                 android:id="@+id/btnImeSpeak"
                 android:layout_width="0dp"
                 android:layout_height="54dp"
-                android:layout_weight="1"
+                android:layout_weight="2.8"
                 android:background="@drawable/ime_key_speak_idle"
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"
-                android:text="누르고 말하기"
-                android:textColor="#E5E7EB"
-                android:textSize="14.5sp"
-                android:textStyle="bold" />
+                android:orientation="horizontal"
+                android:paddingHorizontal="14dp">
 
-            <CheckBox
-                android:id="@+id/chkImeHold"
-                android:layout_width="wrap_content"
+                <ImageView
+                    android:id="@+id/imgImeSpeakMic"
+                    android:layout_width="19dp"
+                    android:layout_height="19dp"
+                    android:contentDescription="마이크"
+                    android:src="@drawable/ic_key_mic" />
+
+                <TextView
+                    android:id="@+id/txtImeSpeakLabel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:text="누르고 말하기"
+                    android:textColor="#E5E7EB"
+                    android:textSize="14.5sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/btnImeEnter"
+                android:layout_width="0dp"
                 android:layout_height="54dp"
                 android:layout_marginStart="6dp"
-                android:background="@drawable/ime_key_hold_bg"
-                android:buttonTint="#8AB4F8"
-                android:checked="true"
-                android:paddingStart="4dp"
-                android:paddingEnd="11dp"
-                android:text="홀드"
-                android:textColor="#D1D5DB"
-                android:textSize="12sp"
-                android:textStyle="bold" />
+                android:layout_weight="1"
+                android:background="@drawable/ime_key_enter_bg"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="완료"
+                    android:textColor="#E2E8F0"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <ImageView
+                    android:layout_width="17dp"
+                    android:layout_height="17dp"
+                    android:layout_marginStart="5dp"
+                    android:contentDescription="완료"
+                    android:src="@drawable/ic_key_return" />
+            </LinearLayout>
         </LinearLayout>
 
-        <!-- Bottom Standard Keyboard Action Row -->
+        <!-- Bottom Standard Keyboard Utility Row: Hold Option | Spacebar | Backspace -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
             android:orientation="horizontal">
 
-            <TextView
-                android:id="@+id/btnImeBackspace"
+            <LinearLayout
+                android:id="@+id/btnImeHoldWrap"
                 android:layout_width="0dp"
                 android:layout_height="44dp"
                 android:layout_marginEnd="6dp"
                 android:layout_weight="1"
-                android:background="@drawable/ime_key_bg"
+                android:background="@drawable/ime_key_hold_bg"
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"
-                android:text="⌫  지우기"
-                android:textColor="#E2E8F0"
-                android:textSize="12.5sp" />
+                android:orientation="horizontal">
 
-            <TextView
+                <CheckBox
+                    android:id="@+id/chkImeHold"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="@null"
+                    android:buttonTint="#8AB4F8"
+                    android:checked="true"
+                    android:clickable="false"
+                    android:focusable="false"
+                    android:minWidth="0dp"
+                    android:minHeight="0dp"
+                    android:paddingStart="2dp"
+                    android:paddingEnd="4dp"
+                    android:text="홀드"
+                    android:textColor="#D1D5DB"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <LinearLayout
                 android:id="@+id/btnImeSpace"
                 android:layout_width="0dp"
                 android:layout_height="44dp"
@@ -153,23 +199,48 @@
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"
-                android:text="스페이스"
-                android:textColor="#E2E8F0"
-                android:textSize="12.5sp" />
+                android:orientation="vertical">
 
-            <TextView
-                android:id="@+id/btnImeEnter"
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="스페이스"
+                    android:textColor="#E2E8F0"
+                    android:textSize="11.5sp" />
+
+                <ImageView
+                    android:layout_width="28dp"
+                    android:layout_height="5dp"
+                    android:layout_marginTop="2dp"
+                    android:contentDescription="스페이스바"
+                    android:src="@drawable/ic_key_space" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/btnImeBackspace"
                 android:layout_width="0dp"
                 android:layout_height="44dp"
                 android:layout_weight="1"
-                android:background="@drawable/ime_key_enter_bg"
+                android:background="@drawable/ime_key_bg"
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"
-                android:text="완료 ↵"
-                android:textColor="#E2E8F0"
-                android:textSize="12.5sp"
-                android:textStyle="bold" />
+                android:orientation="horizontal">
+
+                <ImageView
+                    android:layout_width="17dp"
+                    android:layout_height="17dp"
+                    android:contentDescription="지우기"
+                    android:src="@drawable/ic_key_backspace" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="5dp"
+                    android:text="지우기"
+                    android:textColor="#E2E8F0"
+                    android:textSize="12.5sp" />
+            </LinearLayout>
         </LinearLayout>
     </LinearLayout>
 </LinearLayout>

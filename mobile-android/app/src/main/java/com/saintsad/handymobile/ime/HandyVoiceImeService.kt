@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.graphics.Color
 import android.inputmethodservice.InputMethodService
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
@@ -12,6 +14,7 @@ import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.CheckBox
+import android.widget.ImageView
 import android.widget.TextView
 import com.saintsad.handymobile.R
 import com.saintsad.handymobile.data.LocalVoiceDb
@@ -27,6 +30,7 @@ import kotlinx.coroutines.launch
 
 class HandyVoiceImeService : InputMethodService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private lateinit var prefs: PrefsStore
     private lateinit var db: LocalVoiceDb
@@ -34,7 +38,9 @@ class HandyVoiceImeService : InputMethodService() {
 
     private var txtStatus: TextView? = null
     private var txtQueue: TextView? = null
-    private var btnSpeak: TextView? = null
+    private var btnSpeak: View? = null
+    private var txtSpeakLabel: TextView? = null
+    private var imgSpeakMic: ImageView? = null
     private var btnMode: TextView? = null
     private var chkHold: CheckBox? = null
 
@@ -42,6 +48,8 @@ class HandyVoiceImeService : InputMethodService() {
     private var holdStartedAtMs = 0L
     private var activeHoldPointer = false
     private var showingPartialText = false
+    private var backspaceRepeatRunnable: Runnable? = null
+    private var backspaceRepeatCount = 0
 
     override fun onCreate() {
         super.onCreate()
@@ -63,7 +71,7 @@ class HandyVoiceImeService : InputMethodService() {
                 if (speechHelper.isListening() && !showingPartialText) {
                     val level = ((rms + 2f) / 3f).toInt().coerceIn(0, 4)
                     val dots = "·".repeat(level).ifEmpty { "·" }
-                    btnSpeak?.text = if (prefs.imeHoldToSpeak) {
+                    txtSpeakLabel?.text = if (prefs.imeHoldToSpeak) {
                         "듣는 중 (떼면 입력) $dots"
                     } else {
                         "듣는 중 (누르면 입력) $dots"
@@ -99,13 +107,16 @@ class HandyVoiceImeService : InputMethodService() {
         txtStatus = view.findViewById(R.id.txtImeStatus)
         txtQueue = view.findViewById(R.id.txtImeQueue)
         btnSpeak = view.findViewById(R.id.btnImeSpeak)
+        txtSpeakLabel = view.findViewById(R.id.txtImeSpeakLabel)
+        imgSpeakMic = view.findViewById(R.id.imgImeSpeakMic)
         btnMode = view.findViewById(R.id.btnModeToggle)
         chkHold = view.findViewById(R.id.chkImeHold)
 
         val btnSwitch = view.findViewById<TextView>(R.id.btnSwitchKeyboard)
-        val btnBackspace = view.findViewById<TextView>(R.id.btnImeBackspace)
-        val btnSpace = view.findViewById<TextView>(R.id.btnImeSpace)
-        val btnEnter = view.findViewById<TextView>(R.id.btnImeEnter)
+        val btnHoldWrap = view.findViewById<View>(R.id.btnImeHoldWrap)
+        val btnBackspace = view.findViewById<View>(R.id.btnImeBackspace)
+        val btnSpace = view.findViewById<View>(R.id.btnImeSpace)
+        val btnEnter = view.findViewById<View>(R.id.btnImeEnter)
 
         btnMode?.setOnClickListener {
             it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
@@ -118,13 +129,15 @@ class HandyVoiceImeService : InputMethodService() {
             switchBackToPreviousIme()
         }
 
+        btnHoldWrap.setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            val box = chkHold ?: return@setOnClickListener
+            box.isChecked = !box.isChecked
+        }
+
         syncHoldCheckbox()
         applySpeakInteractionMode()
-
-        btnBackspace.setOnClickListener {
-            it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-            currentInputConnection?.deleteSurroundingText(1, 0)
-        }
+        setupBackspaceRepeat(btnBackspace)
 
         btnSpace.setOnClickListener {
             it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
@@ -177,10 +190,81 @@ class HandyVoiceImeService : InputMethodService() {
         }
     }
 
+    override fun onFinishInputView(finishingInput: Boolean) {
+        stopBackspaceRepeat()
+        super.onFinishInputView(finishingInput)
+    }
+
     override fun onDestroy() {
+        stopBackspaceRepeat()
         speechHelper.destroyRecognizer()
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupBackspaceRepeat(btnBackspace: View) {
+        btnBackspace.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.isPressed = true
+                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    stopBackspaceRepeat()
+                    backspaceRepeatCount = 0
+                    performSingleBackspace()
+                    val repeat = object : Runnable {
+                        override fun run() {
+                            if (!v.isPressed) {
+                                stopBackspaceRepeat()
+                                return
+                            }
+                            backspaceRepeatCount++
+                            performSingleBackspace()
+                            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            val nextDelay = when {
+                                backspaceRepeatCount < 8 -> 85L
+                                backspaceRepeatCount < 20 -> 45L
+                                else -> 26L
+                            }
+                            mainHandler.postDelayed(this, nextDelay)
+                        }
+                    }
+                    backspaceRepeatRunnable = repeat
+                    mainHandler.postDelayed(repeat, 380L)
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.isPressed = false
+                    stopBackspaceRepeat()
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun stopBackspaceRepeat() {
+        backspaceRepeatRunnable?.let { mainHandler.removeCallbacks(it) }
+        backspaceRepeatRunnable = null
+        backspaceRepeatCount = 0
+    }
+
+    private fun performSingleBackspace() {
+        val ic = currentInputConnection ?: return
+        val selected = runCatching { ic.getSelectedText(0) }.getOrNull()
+        if (!selected.isNullOrEmpty()) {
+            ic.commitText("", 1)
+            return
+        }
+        val before = runCatching { ic.getTextBeforeCursor(2, 0) }.getOrNull()
+        val deleteLen = if (before != null && before.length == 2 &&
+            Character.isSurrogatePair(before[0], before[1])
+        ) {
+            2
+        } else {
+            1
+        }
+        ic.deleteSurroundingText(deleteLen, 0)
     }
 
     private fun handleRecognizedSpeech(text: String, durationMs: Long) {
@@ -288,7 +372,7 @@ class HandyVoiceImeService : InputMethodService() {
                         holdStartedAtMs = System.currentTimeMillis()
                         activeHoldPointer = true
                         if (!speechHelper.isListening()) {
-                            speechHelper.start()
+                            speechHelper.start(keepListeningUntilStopped = true)
                         }
                         true
                     }
@@ -346,7 +430,7 @@ class HandyVoiceImeService : InputMethodService() {
 
     private fun updateSpeakButton(listening: Boolean) {
         val holdMode = prefs.imeHoldToSpeak
-        btnSpeak?.text = when {
+        txtSpeakLabel?.text = when {
             listening && holdMode -> "듣는 중 (떼면 입력)"
             listening -> "듣기 중지"
             holdMode -> "누르고 말하기"
@@ -355,8 +439,8 @@ class HandyVoiceImeService : InputMethodService() {
         btnSpeak?.setBackgroundResource(
             if (listening) R.drawable.ime_key_speak_active else R.drawable.ime_key_speak_idle
         )
-        btnSpeak?.setTextColor(
-            Color.parseColor(if (listening) "#FFFFFF" else "#E5E7EB")
-        )
+        val fgColor = Color.parseColor(if (listening) "#FFFFFF" else "#E5E7EB")
+        txtSpeakLabel?.setTextColor(fgColor)
+        imgSpeakMic?.setColorFilter(fgColor)
     }
 }

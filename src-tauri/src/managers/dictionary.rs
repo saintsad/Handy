@@ -18,6 +18,7 @@ use crate::audio_toolkit::jamo::{
 };
 
 const DICTIONARY_FILE_NAME: &str = "dictionary.json";
+const REVIEW_QUEUE_FILE_NAME: &str = "dictionary_review_queue.json";
 const DICTIONARY_SCHEMA_VERSION: u32 = 1;
 const DEFAULT_JAMO_THRESHOLD: f64 = 0.22;
 
@@ -37,6 +38,83 @@ pub enum EntrySource {
     Manual,
     HistoryEdit,
     AutoLearned,
+    AiReview,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidateConfidence {
+    High,
+    Medium,
+    Low,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidateCategory {
+    ProperNoun,
+    Typo,
+    SpacingGrammar,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidateStatus {
+    Pending,
+    Approved,
+    Ignored,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewCandidateAction {
+    Approve,
+    Ignore,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct ReviewCandidate {
+    pub id: String,
+    pub wrong: String,
+    pub correct: String,
+    pub suggested_mode: MatchMode,
+    pub confidence: CandidateConfidence,
+    pub category: CandidateCategory,
+    pub reason: Option<String>,
+    pub sample_before: Option<String>,
+    pub sample_after: Option<String>,
+    pub occurrence_count: u64,
+    pub status: CandidateStatus,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct NewReviewCandidate {
+    pub wrong: String,
+    pub correct: String,
+    pub suggested_mode: Option<MatchMode>,
+    pub confidence: Option<CandidateConfidence>,
+    pub category: Option<CandidateCategory>,
+    pub reason: Option<String>,
+    pub sample_before: Option<String>,
+    pub sample_after: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct ResolveReviewCandidateResult {
+    pub candidate: ReviewCandidate,
+    pub entry: Option<CorrectionEntry>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct AnalyzeCorrectionsSummary {
+    pub analyzed_logs: usize,
+    pub queued_candidates: usize,
+    pub skipped_existing: usize,
+    pub provider: String,
+    pub model: String,
+    pub via_server: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -99,6 +177,30 @@ pub enum DictionaryUpdatePayload {
     Changed { entries: Vec<CorrectionEntry> },
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type, tauri_specta::Event)]
+#[serde(tag = "action")]
+pub enum ReviewQueueUpdatePayload {
+    #[serde(rename = "changed")]
+    Changed { candidates: Vec<ReviewCandidate> },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct ReviewQueueFile {
+    #[serde(default = "default_version")]
+    version: u32,
+    #[serde(default)]
+    candidates: Vec<ReviewCandidate>,
+}
+
+impl Default for ReviewQueueFile {
+    fn default() -> Self {
+        Self {
+            version: DICTIONARY_SCHEMA_VERSION,
+            candidates: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct DictionaryFile {
     #[serde(default = "default_version")]
@@ -129,7 +231,9 @@ enum TextSegment {
 pub struct DictionaryManager {
     app_handle: Option<AppHandle>,
     file_path: PathBuf,
+    review_path: PathBuf,
     entries: RwLock<Vec<CorrectionEntry>>,
+    review_queue: RwLock<Vec<ReviewCandidate>>,
 }
 
 impl DictionaryManager {
@@ -139,28 +243,43 @@ impl DictionaryManager {
             fs::create_dir_all(&app_data_dir)?;
         }
         let file_path = app_data_dir.join(DICTIONARY_FILE_NAME);
+        let review_path = app_data_dir.join(REVIEW_QUEUE_FILE_NAME);
         let entries = load_entries_from_path(&file_path)?;
+        let review_queue = load_review_queue_from_path(&review_path)?;
 
         debug!(
-            "DictionaryManager initialized at {:?} ({} entries)",
+            "DictionaryManager initialized at {:?} ({} entries, {} review candidates)",
             file_path,
-            entries.len()
+            entries.len(),
+            review_queue.len()
         );
 
         Ok(Self {
             app_handle: Some(app_handle.clone()),
             file_path,
+            review_path,
             entries: RwLock::new(entries),
+            review_queue: RwLock::new(review_queue),
         })
     }
 
     #[cfg(test)]
     pub(crate) fn new_for_test(file_path: PathBuf) -> Result<Self> {
         let entries = load_entries_from_path(&file_path)?;
+        let review_path = file_path.with_file_name(format!(
+            "{}_review.json",
+            file_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("dict")
+        ));
+        let review_queue = load_review_queue_from_path(&review_path)?;
         Ok(Self {
             app_handle: None,
             file_path,
+            review_path,
             entries: RwLock::new(entries),
+            review_queue: RwLock::new(review_queue),
         })
     }
 
@@ -456,6 +575,254 @@ impl DictionaryManager {
         select_relevant_entries(text, &guard, limit)
     }
 
+    pub fn list_review_candidates(
+        &self,
+        status_filter: Option<CandidateStatus>,
+    ) -> Vec<ReviewCandidate> {
+        let guard = self
+            .review_queue
+            .read()
+            .expect("review queue RwLock poisoned");
+        let mut out: Vec<ReviewCandidate> = guard
+            .iter()
+            .filter(|c| status_filter.map_or(true, |s| c.status == s))
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| {
+            b.occurrence_count
+                .cmp(&a.occurrence_count)
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+        });
+        out
+    }
+
+    pub fn enqueue_review_candidates(
+        &self,
+        items: Vec<NewReviewCandidate>,
+    ) -> Result<(usize, usize)> {
+        if items.is_empty() {
+            return Ok((0, 0));
+        }
+
+        let dict_guard = self.entries.read().expect("dictionary RwLock poisoned");
+        let existing_dict_pairs: Vec<(String, String)> = dict_guard
+            .iter()
+            .map(|e| (e.wrong.to_lowercase(), e.correct.to_lowercase()))
+            .collect();
+        drop(dict_guard);
+
+        let now = Utc::now().timestamp();
+        let mut queue_guard = self
+            .review_queue
+            .write()
+            .expect("review queue RwLock poisoned");
+
+        let mut queued = 0usize;
+        let mut skipped = 0usize;
+
+        for item in items {
+            let wrong = normalize_term(&item.wrong);
+            let correct = normalize_term(&item.correct);
+            if validate_pair(&wrong, &correct).is_err() || wrong == correct {
+                skipped += 1;
+                continue;
+            }
+            let suggested_mode = item
+                .suggested_mode
+                .unwrap_or_else(|| default_match_mode(&wrong));
+            if validate_rule_pattern(&wrong, suggested_mode).is_err() {
+                skipped += 1;
+                continue;
+            }
+
+            let wrong_lower = wrong.to_lowercase();
+            let correct_lower = correct.to_lowercase();
+
+            if existing_dict_pairs
+                .iter()
+                .any(|(w, c)| w == &wrong_lower && c == &correct_lower)
+            {
+                skipped += 1;
+                continue;
+            }
+
+            if queue_guard.iter().any(|c| {
+                c.status == CandidateStatus::Ignored
+                    && c.wrong.to_lowercase() == wrong_lower
+                    && c.correct.to_lowercase() == correct_lower
+            }) {
+                skipped += 1;
+                continue;
+            }
+
+            let confidence = item.confidence.unwrap_or(CandidateConfidence::Medium);
+            let category = item.category.unwrap_or(CandidateCategory::Typo);
+            let reason = normalize_notes(item.reason);
+            let sample_before = normalize_notes(item.sample_before);
+            let sample_after = normalize_notes(item.sample_after);
+
+            if let Some(existing) = queue_guard.iter_mut().find(|c| {
+                c.status == CandidateStatus::Pending
+                    && c.wrong.to_lowercase() == wrong_lower
+                    && c.correct.to_lowercase() == correct_lower
+            }) {
+                existing.occurrence_count = existing.occurrence_count.saturating_add(1);
+                if confidence_rank(confidence) >= confidence_rank(existing.confidence) {
+                    existing.confidence = confidence;
+                }
+                existing.category = category;
+                if reason.is_some() {
+                    existing.reason = reason;
+                }
+                if sample_before.is_some() {
+                    existing.sample_before = sample_before;
+                }
+                if sample_after.is_some() {
+                    existing.sample_after = sample_after;
+                }
+                existing.updated_at = now;
+                queued += 1;
+            } else {
+                queue_guard.insert(
+                    0,
+                    ReviewCandidate {
+                        id: generate_review_id(now),
+                        wrong,
+                        correct,
+                        suggested_mode,
+                        confidence,
+                        category,
+                        reason,
+                        sample_before,
+                        sample_after,
+                        occurrence_count: 1,
+                        status: CandidateStatus::Pending,
+                        created_at: now,
+                        updated_at: now,
+                    },
+                );
+                queued += 1;
+            }
+        }
+
+        let snapshot = queue_guard.clone();
+        drop(queue_guard);
+        self.persist_review_and_emit(&snapshot)?;
+        Ok((queued, skipped))
+    }
+
+    pub fn resolve_review_candidate(
+        &self,
+        id: &str,
+        action: ReviewCandidateAction,
+        wrong: Option<String>,
+        correct: Option<String>,
+        match_mode: Option<MatchMode>,
+        notes: Option<String>,
+    ) -> Result<ResolveReviewCandidateResult> {
+        let now = Utc::now().timestamp();
+        let mut queue_guard = self
+            .review_queue
+            .write()
+            .expect("review queue RwLock poisoned");
+        let pos = queue_guard
+            .iter()
+            .position(|c| c.id == id)
+            .ok_or_else(|| anyhow!("Review candidate '{}' not found", id))?;
+
+        let mut cand = queue_guard[pos].clone();
+        if action == ReviewCandidateAction::Ignore {
+            cand.status = CandidateStatus::Ignored;
+            cand.updated_at = now;
+            queue_guard[pos] = cand.clone();
+            let snapshot = queue_guard.clone();
+            drop(queue_guard);
+            self.persist_review_and_emit(&snapshot)?;
+            return Ok(ResolveReviewCandidateResult {
+                candidate: cand,
+                entry: None,
+            });
+        }
+
+        let final_wrong = wrong.unwrap_or_else(|| cand.wrong.clone());
+        let final_correct = correct.unwrap_or_else(|| cand.correct.clone());
+        let final_mode = match_mode.unwrap_or(cand.suggested_mode);
+        let final_notes = notes.or_else(|| cand.reason.clone());
+
+        drop(queue_guard);
+        let entry = self.add_entry(NewCorrectionEntry {
+            wrong: final_wrong,
+            correct: final_correct,
+            match_mode: Some(final_mode),
+            case_sensitive: None,
+            enabled: Some(true),
+            source: Some(EntrySource::AiReview),
+            notes: final_notes,
+        })?;
+
+        let mut queue_guard = self
+            .review_queue
+            .write()
+            .expect("review queue RwLock poisoned");
+        if let Some(slot) = queue_guard.iter_mut().find(|c| c.id == id) {
+            slot.wrong = entry.wrong.clone();
+            slot.correct = entry.correct.clone();
+            slot.suggested_mode = entry.match_mode;
+            slot.status = CandidateStatus::Approved;
+            slot.updated_at = now;
+            cand = slot.clone();
+        }
+        let snapshot = queue_guard.clone();
+        drop(queue_guard);
+        self.persist_review_and_emit(&snapshot)?;
+
+        Ok(ResolveReviewCandidateResult {
+            candidate: cand,
+            entry: Some(entry),
+        })
+    }
+
+    pub fn replace_entries_from_server(
+        &self,
+        mut server_entries: Vec<CorrectionEntry>,
+    ) -> Result<Vec<CorrectionEntry>> {
+        let mut guard = self.entries.write().expect("dictionary RwLock poisoned");
+        for srv in server_entries.iter_mut() {
+            if let Some(local) = guard.iter().find(|l| {
+                l.id == srv.id
+                    || (l.wrong.eq_ignore_ascii_case(&srv.wrong)
+                        && l.wrong.to_lowercase() == srv.wrong.to_lowercase()
+                        && l.correct == srv.correct)
+            }) {
+                srv.hit_count = srv.hit_count.max(local.hit_count);
+            }
+        }
+        *guard = server_entries.clone();
+        let snapshot = guard.clone();
+        drop(guard);
+        self.persist_and_emit(&snapshot)?;
+        Ok(snapshot)
+    }
+
+    fn persist_review_and_emit(&self, candidates: &[ReviewCandidate]) -> Result<()> {
+        save_review_queue_to_path(&self.review_path, candidates)?;
+        if let Some(app) = &self.app_handle {
+            let pending: Vec<ReviewCandidate> = candidates
+                .iter()
+                .filter(|c| c.status == CandidateStatus::Pending)
+                .cloned()
+                .collect();
+            if let Err(e) = (ReviewQueueUpdatePayload::Changed {
+                candidates: pending,
+            })
+            .emit(app)
+            {
+                error!("Failed to emit review-queue-updated event: {}", e);
+            }
+        }
+        Ok(())
+    }
+
     fn record_hits(&self, hit_counts: &HashMap<String, u64>) {
         let snapshot = {
             let mut guard = self.entries.write().expect("dictionary RwLock poisoned");
@@ -548,6 +915,49 @@ fn validate_rule_pattern(wrong: &str, mode: MatchMode) -> Result<()> {
 fn generate_entry_id(now_ts: i64) -> String {
     let seq = NEXT_ENTRY_SEQ.fetch_add(1, Ordering::Relaxed);
     format!("dict_{now_ts}_{seq}")
+}
+
+fn generate_review_id(now_ts: i64) -> String {
+    let seq = NEXT_ENTRY_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("rev_{now_ts}_{seq}")
+}
+
+fn confidence_rank(c: CandidateConfidence) -> u8 {
+    match c {
+        CandidateConfidence::High => 3,
+        CandidateConfidence::Medium => 2,
+        CandidateConfidence::Low => 1,
+    }
+}
+
+fn load_review_queue_from_path(path: &PathBuf) -> Result<Vec<ReviewCandidate>> {
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let content = fs::read_to_string(path)?;
+    if content.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let parsed: ReviewQueueFile =
+        serde_json::from_str(&content).map_err(|e| anyhow!("Failed to parse {:?}: {}", path, e))?;
+    Ok(parsed.candidates)
+}
+
+fn save_review_queue_to_path(path: &PathBuf, candidates: &[ReviewCandidate]) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.exists() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let payload = ReviewQueueFile {
+        version: DICTIONARY_SCHEMA_VERSION,
+        candidates: candidates.to_vec(),
+    };
+    let json = serde_json::to_string_pretty(&payload)?;
+    let tmp_path = path.with_extension("json.tmp");
+    fs::write(&tmp_path, json)?;
+    fs::rename(&tmp_path, path)?;
+    Ok(())
 }
 
 fn load_entries_from_path(path: &PathBuf) -> Result<Vec<CorrectionEntry>> {
@@ -1198,5 +1608,107 @@ mod tests {
         assert_eq!(relevant[0].correct, "Claude");
 
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn review_queue_deduplicates_approves_and_ignores() {
+        let path = temp_dict_path("review_queue");
+        let review_path = path.with_file_name(format!(
+            "{}_review.json",
+            path.file_stem().and_then(|s| s.to_str()).unwrap()
+        ));
+        let mgr = DictionaryManager::new_for_test(path.clone()).unwrap();
+
+        let (queued, skipped) = mgr
+            .enqueue_review_candidates(vec![
+                NewReviewCandidate {
+                    wrong: "끌로드".to_string(),
+                    correct: "Claude".to_string(),
+                    suggested_mode: None,
+                    confidence: Some(CandidateConfidence::Medium),
+                    category: Some(CandidateCategory::ProperNoun),
+                    reason: Some("음차 표기".to_string()),
+                    sample_before: Some("끌로드한테 물어봤다".to_string()),
+                    sample_after: Some("Claude한테 물어봤다".to_string()),
+                },
+                NewReviewCandidate {
+                    wrong: "끌로드".to_string(),
+                    correct: "Claude".to_string(),
+                    suggested_mode: None,
+                    confidence: Some(CandidateConfidence::High),
+                    category: Some(CandidateCategory::ProperNoun),
+                    reason: None,
+                    sample_before: None,
+                    sample_after: None,
+                },
+                NewReviewCandidate {
+                    wrong: "안돼요".to_string(),
+                    correct: "안되요".to_string(),
+                    suggested_mode: None,
+                    confidence: Some(CandidateConfidence::Low),
+                    category: Some(CandidateCategory::Typo),
+                    reason: None,
+                    sample_before: None,
+                    sample_after: None,
+                },
+            ])
+            .unwrap();
+        assert_eq!(queued, 3);
+        assert_eq!(skipped, 0);
+
+        let pending = mgr.list_review_candidates(Some(CandidateStatus::Pending));
+        assert_eq!(pending.len(), 2);
+        let claude = pending.iter().find(|c| c.wrong == "끌로드").unwrap();
+        assert_eq!(claude.occurrence_count, 2);
+        assert_eq!(claude.confidence, CandidateConfidence::High);
+
+        let bad = pending.iter().find(|c| c.wrong == "안돼요").unwrap();
+
+        let approved = mgr
+            .resolve_review_candidate(
+                &claude.id,
+                ReviewCandidateAction::Approve,
+                Some("클로드".to_string()),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(approved.candidate.status, CandidateStatus::Approved);
+        assert_eq!(approved.entry.as_ref().unwrap().wrong, "클로드");
+        assert_eq!(
+            approved.entry.as_ref().unwrap().source,
+            EntrySource::AiReview
+        );
+
+        let ignored = mgr
+            .resolve_review_candidate(
+                &bad.id,
+                ReviewCandidateAction::Ignore,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(ignored.candidate.status, CandidateStatus::Ignored);
+
+        let (q2, s2) = mgr
+            .enqueue_review_candidates(vec![NewReviewCandidate {
+                wrong: "안돼요".to_string(),
+                correct: "안되요".to_string(),
+                suggested_mode: None,
+                confidence: None,
+                category: None,
+                reason: None,
+                sample_before: None,
+                sample_after: None,
+            }])
+            .unwrap();
+        assert_eq!(q2, 0);
+        assert_eq!(s2, 1);
+
+        let _ = fs::remove_file(path);
+        let _ = fs::remove_file(review_path);
     }
 }

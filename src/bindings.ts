@@ -1276,6 +1276,17 @@ async getDigitalSelfLocalUnsyncedCount() : Promise<Result<number, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+async getDictionarySyncStatus() : Promise<DictionarySyncStatus> {
+    return await TAURI_INVOKE("get_dictionary_sync_status");
+},
+async syncDictionaryWithServer() : Promise<Result<CorrectionEntry[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_dictionary_with_server") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async getDictionaryEntries() : Promise<Result<CorrectionEntry[], string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_dictionary_entries") };
@@ -1340,6 +1351,30 @@ async openDictionaryFile() : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+async getReviewCandidates(status: CandidateStatus | null) : Promise<Result<ReviewCandidate[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_review_candidates", { status }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async resolveReviewCandidate(id: string, action: ReviewCandidateAction, wrong: string | null, correct: string | null, matchMode: MatchMode | null, notes: string | null) : Promise<Result<ResolveReviewCandidateResult, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("resolve_review_candidate", { id, action, wrong, correct, matchMode, notes }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async analyzeHistoryForCorrections(historyIds: number[]) : Promise<Result<AnalyzeCorrectionsSummary, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("analyze_history_for_corrections", { historyIds }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 /**
  * Checks if the Mac is a laptop by detecting battery presence
  * 
@@ -1381,6 +1416,7 @@ digitalSelfUpdatePayload: DigitalSelfUpdatePayload,
 historyUpdatePayload: HistoryUpdatePayload,
 noticesChanged: NoticesChanged,
 recordingStateEvent: RecordingStateEvent,
+reviewQueueUpdatePayload: ReviewQueueUpdatePayload,
 streamPhaseEvent: StreamPhaseEvent,
 streamTextEvent: StreamTextEvent,
 transcriptionCompleteEvent: TranscriptionCompleteEvent,
@@ -1391,6 +1427,7 @@ digitalSelfUpdatePayload: "digital-self-update-payload",
 historyUpdatePayload: "history-update-payload",
 noticesChanged: "notices-changed",
 recordingStateEvent: "recording-state-event",
+reviewQueueUpdatePayload: "review-queue-update-payload",
 streamPhaseEvent: "stream-phase-event",
 streamTextEvent: "stream-text-event",
 transcriptionCompleteEvent: "transcription-complete-event",
@@ -1403,6 +1440,7 @@ transcriptionJob: "transcription-job"
 
 /** user-defined types **/
 
+export type AnalyzeCorrectionsSummary = { analyzed_logs: number; queued_candidates: number; skipped_existing: number; provider: string; model: string; via_server: boolean }
 export type AppSettings = { 
 /**
  * Internal settings schema marker for one-time migrations. Fresh installs
@@ -1565,6 +1603,9 @@ export type AutoUnavailableReason =
 export type AvailableAccelerators = { transcribe: string[]; gpu_devices: GpuDeviceOption[] }
 export type BackfillResult = { processed_count: number; embedded_count: number; failed_count: number }
 export type BindingResponse = { success: boolean; binding: ShortcutBinding | null; error: string | null }
+export type CandidateCategory = "proper_noun" | "typo" | "spacing_grammar"
+export type CandidateConfidence = "high" | "medium" | "low"
+export type CandidateStatus = "pending" | "approved" | "ignored"
 /**
  * Script applied to Mandarin and Cantonese output. Traditional carries its region
  * (Taiwan vs Hong Kong forms, e.g. 裡/裏) rather than guessing it.
@@ -1587,11 +1628,12 @@ export type CorrectionCandidate = { wrong: string; correct: string; suggested_mo
 export type CorrectionEntry = { id: string; wrong: string; correct: string; match_mode: MatchMode; case_sensitive: boolean; enabled: boolean; hit_count: number; source: EntrySource; notes: string | null; created_at: number; updated_at: number }
 export type CustomSounds = { start: boolean; stop: boolean }
 export type DictionaryImportResult = { added: number; updated: number; skipped: number; entries: CorrectionEntry[] }
+export type DictionarySyncStatus = { server_connected: boolean; server_url: string | null }
 export type DictionaryUpdatePayload = { action: "changed"; entries: CorrectionEntry[] }
 export type DigitalSelfOverview = { total_logs: number; pending_logs: number; total_words: number; synthesis_count: number; last_synthesis_at: number | null; export_dir: string; persona_markdown: string; standard_profile: StandardDigitalSelfProfile; universal_ai_context: string; recent_syntheses: SynthesisEntry[]; memory_stats: MemoryStatsSnapshot; core_memories: MemoryFragmentInfo[] }
 export type DigitalSelfUpdatePayload = { action: "log_added"; entry: VoiceLogEntry } | { action: "log_deleted"; id: number } | { action: "memory_enriched"; voice_log_id: number } | { action: "synthesized"; synthesis_id: number } | { action: "persona_saved" } | { action: "directory_changed"; export_dir: string }
 export type EditHistoryResult = { entry: HistoryEntry; candidates: CorrectionCandidate[] }
-export type EntrySource = "manual" | "history_edit" | "auto_learned"
+export type EntrySource = "manual" | "history_edit" | "auto_learned" | "ai_review"
 export type GpuDeviceOption = { id: string; name: string; total_vram_mb: number }
 export type HistoryEntry = { id: number; file_name: string; timestamp: number; saved: boolean; title: string; transcription_text: string; post_processed_text: string | null; post_process_prompt: string | null; post_process_requested: boolean; 
 /**
@@ -1808,10 +1850,14 @@ export type RecordingPhase =
 "cancelled"
 export type RecordingRetentionPeriod = "never" | "preserve_limit" | "days_3" | "weeks_2" | "months_3"
 export type RecordingStateEvent = { phase: RecordingPhase }
+export type ResolveReviewCandidateResult = { candidate: ReviewCandidate; entry: CorrectionEntry | null }
 /**
  * A retired ONNX model found on disk.
  */
 export type RetiredModel = { id: string; name: string; size_mb: number; replacement_repo: string }
+export type ReviewCandidate = { id: string; wrong: string; correct: string; suggested_mode: MatchMode; confidence: CandidateConfidence; category: CandidateCategory; reason: string | null; sample_before: string | null; sample_after: string | null; occurrence_count: number; status: CandidateStatus; created_at: number; updated_at: number }
+export type ReviewCandidateAction = "approve" | "ignore"
+export type ReviewQueueUpdatePayload = { action: "changed"; candidates: ReviewCandidate[] }
 export type ScoredMemory = { fragment: MemoryFragmentInfo; final_score: number; vector_score: number; recency_score: number; importance_score: number }
 export type SecretMap = Partial<{ [key in string]: string }>
 export type SecureInputStatus = { 

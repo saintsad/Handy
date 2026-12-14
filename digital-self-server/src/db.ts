@@ -2,8 +2,15 @@ import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type {
+  CandidateCategory,
+  CandidateConfidence,
+  CandidateStatus,
   ChatMessageRecord,
+  CorrectionCandidateRecord,
+  CorrectionEntryRecord,
+  EntrySource,
   JarvisMode,
+  MatchMode,
   MemoryFragmentRecord,
   MemoryTier,
   PlatformKind,
@@ -242,7 +249,47 @@ export class DigitalSelfStore {
       );
 
       CREATE INDEX IF NOT EXISTS idx_chat_session ON chat_messages(session_id, id ASC);
+
+      CREATE TABLE IF NOT EXISTS correction_entries (
+        id TEXT PRIMARY KEY,
+        wrong TEXT NOT NULL,
+        correct TEXT NOT NULL,
+        match_mode TEXT NOT NULL DEFAULT 'jamo_fuzzy',
+        case_sensitive INTEGER NOT NULL DEFAULT 0,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        hit_count INTEGER NOT NULL DEFAULT 0,
+        source TEXT NOT NULL DEFAULT 'manual',
+        notes TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_correction_entries_updated ON correction_entries(updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS correction_candidates (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        wrong TEXT NOT NULL,
+        correct TEXT NOT NULL,
+        suggested_mode TEXT NOT NULL DEFAULT 'jamo_fuzzy',
+        confidence TEXT NOT NULL DEFAULT 'medium',
+        category TEXT NOT NULL DEFAULT 'typo',
+        reason TEXT,
+        sample_before TEXT,
+        sample_after TEXT,
+        voice_log_id INTEGER REFERENCES voice_logs(id) ON DELETE SET NULL,
+        occurrence_count INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_correction_candidates_status ON correction_candidates(status, updated_at DESC);
     `);
+
+    const cols = this.db.prepare("PRAGMA table_info(voice_logs)").all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === "spellcheck_analyzed")) {
+      this.db.exec("ALTER TABLE voice_logs ADD COLUMN spellcheck_analyzed INTEGER NOT NULL DEFAULT 0;");
+    }
   }
 
   private ensurePersonaFile(): void {
@@ -671,6 +718,8 @@ export class DigitalSelfStore {
     core_memories: number;
     synthesis_count: number;
     last_synthesis_at: number | null;
+    dictionary_count: number;
+    pending_candidates: number;
   } {
     const logsAgg = this.db
       .prepare(
@@ -691,6 +740,14 @@ export class DigitalSelfStore {
     const synthAgg = this.db
       .prepare("SELECT COUNT(*) AS cnt, MAX(created_at) AS last_at FROM syntheses")
       .get() as { cnt: number; last_at: number | null };
+    const dictionaryCount = (
+      this.db.prepare("SELECT COUNT(*) AS cnt FROM correction_entries").get() as { cnt: number }
+    ).cnt;
+    const pendingCandidates = (
+      this.db.prepare("SELECT COUNT(*) AS cnt FROM correction_candidates WHERE status = 'pending'").get() as {
+        cnt: number;
+      }
+    ).cnt;
     return {
       total_logs: logsAgg.total_logs,
       pending_logs: logsAgg.pending_logs,
@@ -699,6 +756,8 @@ export class DigitalSelfStore {
       core_memories: coreMemories,
       synthesis_count: synthAgg.cnt,
       last_synthesis_at: synthAgg.last_at ?? null,
+      dictionary_count: dictionaryCount,
+      pending_candidates: pendingCandidates,
     };
   }
 
@@ -792,5 +851,477 @@ export class DigitalSelfStore {
       embedding_model: row.embedding_model ? String(row.embedding_model) : null,
       has_embedding: Boolean(row.embedding_json),
     };
+  }
+
+  private normalizeTerm(term: string): string {
+    return term.trim().split(/\s+/).join(" ");
+  }
+
+  private normalizeMatchMode(mode: string | undefined, wrong: string): MatchMode {
+    if (mode === "exact" || mode === "jamo_fuzzy" || mode === "regex") {
+      return mode;
+    }
+    const hasHangul = /[\uac00-\ud7a3\u3131-\u318e]/.test(wrong);
+    return hasHangul && wrong.length >= 2 ? "jamo_fuzzy" : "exact";
+  }
+
+  private normalizeEntrySource(source?: string): EntrySource {
+    if (
+      source === "history_edit" ||
+      source === "auto_learned" ||
+      source === "ai_review"
+    ) {
+      return source;
+    }
+    return "manual";
+  }
+
+  private mapCorrectionEntry(row: Record<string, unknown>): CorrectionEntryRecord {
+    return {
+      id: String(row.id),
+      wrong: String(row.wrong),
+      correct: String(row.correct),
+      match_mode: this.normalizeMatchMode(String(row.match_mode), String(row.wrong)),
+      case_sensitive: Number(row.case_sensitive ?? 0) === 1,
+      enabled: Number(row.enabled ?? 1) === 1,
+      hit_count: Number(row.hit_count ?? 0),
+      source: this.normalizeEntrySource(String(row.source)),
+      notes: row.notes ? String(row.notes) : null,
+      created_at: Number(row.created_at),
+      updated_at: Number(row.updated_at),
+    };
+  }
+
+  private mapCorrectionCandidate(row: Record<string, unknown>): CorrectionCandidateRecord {
+    const confRaw = String(row.confidence ?? "medium");
+    const confidence: CandidateConfidence =
+      confRaw === "high" || confRaw === "low" ? confRaw : "medium";
+    const catRaw = String(row.category ?? "typo");
+    const category: CandidateCategory =
+      catRaw === "proper_noun" || catRaw === "spacing_grammar" ? catRaw : "typo";
+    const statusRaw = String(row.status ?? "pending");
+    const status: CandidateStatus =
+      statusRaw === "approved" || statusRaw === "ignored" ? statusRaw : "pending";
+    return {
+      id: Number(row.id),
+      wrong: String(row.wrong),
+      correct: String(row.correct),
+      suggested_mode: this.normalizeMatchMode(String(row.suggested_mode), String(row.wrong)),
+      confidence,
+      category,
+      reason: row.reason ? String(row.reason) : null,
+      sample_before: row.sample_before ? String(row.sample_before) : null,
+      sample_after: row.sample_after ? String(row.sample_after) : null,
+      voice_log_id:
+        row.voice_log_id !== null && row.voice_log_id !== undefined
+          ? Number(row.voice_log_id)
+          : null,
+      occurrence_count: Number(row.occurrence_count ?? 1),
+      status,
+      created_at: Number(row.created_at),
+      updated_at: Number(row.updated_at),
+    };
+  }
+
+  public listCorrectionEntries(): CorrectionEntryRecord[] {
+    const rows = this.db
+      .prepare("SELECT * FROM correction_entries ORDER BY updated_at DESC, created_at DESC")
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapCorrectionEntry(r));
+  }
+
+  public upsertCorrectionEntry(input: {
+    id?: string;
+    wrong: string;
+    correct: string;
+    match_mode?: MatchMode;
+    case_sensitive?: boolean;
+    enabled?: boolean;
+    source?: EntrySource;
+    notes?: string | null;
+    hit_count?: number;
+  }): CorrectionEntryRecord {
+    const wrong = this.normalizeTerm(input.wrong);
+    const correct = this.normalizeTerm(input.correct);
+    if (!wrong) throw new Error("Misrecognized term cannot be empty.");
+    if (!correct) throw new Error("Replacement term cannot be empty.");
+    if (wrong.length > 120 || correct.length > 120) {
+      throw new Error("Term length must be 120 characters or fewer.");
+    }
+
+    const matchMode = this.normalizeMatchMode(input.match_mode, wrong);
+    if (matchMode === "regex") {
+      new RegExp(wrong);
+    }
+    const caseSensitive = Boolean(input.case_sensitive);
+    const enabled = input.enabled !== undefined ? Boolean(input.enabled) : true;
+    const notes = input.notes?.trim() ? input.notes.trim() : null;
+    const now = Math.floor(Date.now() / 1000);
+
+    const existingRows = this.db
+      .prepare("SELECT * FROM correction_entries WHERE match_mode = ?1 AND case_sensitive = ?2")
+      .all(matchMode, caseSensitive ? 1 : 0) as Array<Record<string, unknown>>;
+    const existing = existingRows.find((r) => {
+      const w = String(r.wrong);
+      return caseSensitive ? w === wrong : w.toLowerCase() === wrong.toLowerCase();
+    });
+
+    if (existing) {
+      const id = String(existing.id);
+      const nextNotes = notes ?? (existing.notes ? String(existing.notes) : null);
+      this.db
+        .prepare(
+          `UPDATE correction_entries
+           SET wrong = ?1, correct = ?2, enabled = ?3, notes = ?4, updated_at = ?5
+           WHERE id = ?6`
+        )
+        .run(wrong, correct, enabled ? 1 : 0, nextNotes, now, id);
+      const updated = this.db
+        .prepare("SELECT * FROM correction_entries WHERE id = ?1")
+        .get(id) as Record<string, unknown>;
+      return this.mapCorrectionEntry(updated);
+    }
+
+    const id = input.id?.trim() || `srv_dict_${now}_${Math.random().toString(36).slice(2, 8)}`;
+    const source = this.normalizeEntrySource(input.source);
+    const hitCount = Math.max(0, Math.floor(input.hit_count ?? 0));
+    this.db
+      .prepare(
+        `INSERT INTO correction_entries (
+          id, wrong, correct, match_mode, case_sensitive, enabled, hit_count, source, notes, created_at, updated_at
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`
+      )
+      .run(
+        id,
+        wrong,
+        correct,
+        matchMode,
+        caseSensitive ? 1 : 0,
+        enabled ? 1 : 0,
+        hitCount,
+        source,
+        notes,
+        now,
+        now
+      );
+    const inserted = this.db
+      .prepare("SELECT * FROM correction_entries WHERE id = ?1")
+      .get(id) as Record<string, unknown>;
+    return this.mapCorrectionEntry(inserted);
+  }
+
+  public updateCorrectionEntry(
+    id: string,
+    patch: {
+      wrong?: string;
+      correct?: string;
+      match_mode?: MatchMode;
+      case_sensitive?: boolean;
+      enabled?: boolean;
+      notes?: string | null;
+    }
+  ): CorrectionEntryRecord | null {
+    const existing = this.db
+      .prepare("SELECT * FROM correction_entries WHERE id = ?1")
+      .get(id) as Record<string, unknown> | null;
+    if (!existing) return null;
+
+    const current = this.mapCorrectionEntry(existing);
+    const wrong = patch.wrong !== undefined ? this.normalizeTerm(patch.wrong) : current.wrong;
+    const correct = patch.correct !== undefined ? this.normalizeTerm(patch.correct) : current.correct;
+    if (!wrong || !correct) {
+      throw new Error("Both misrecognized and replacement terms are required.");
+    }
+    const matchMode = patch.match_mode ?? current.match_mode;
+    if (matchMode === "regex") {
+      new RegExp(wrong);
+    }
+    const caseSensitive = patch.case_sensitive ?? current.case_sensitive;
+    const enabled = patch.enabled ?? current.enabled;
+    const notes =
+      patch.notes !== undefined
+        ? patch.notes?.trim()
+          ? patch.notes.trim()
+          : null
+        : current.notes;
+    const now = Math.floor(Date.now() / 1000);
+
+    this.db
+      .prepare(
+        `UPDATE correction_entries
+         SET wrong = ?1, correct = ?2, match_mode = ?3, case_sensitive = ?4, enabled = ?5, notes = ?6, updated_at = ?7
+         WHERE id = ?8`
+      )
+      .run(wrong, correct, matchMode, caseSensitive ? 1 : 0, enabled ? 1 : 0, notes, now, id);
+
+    const row = this.db
+      .prepare("SELECT * FROM correction_entries WHERE id = ?1")
+      .get(id) as Record<string, unknown>;
+    return this.mapCorrectionEntry(row);
+  }
+
+  public deleteCorrectionEntry(id: string): boolean {
+    const res = this.db.prepare("DELETE FROM correction_entries WHERE id = ?1").run(id);
+    return res.changes > 0;
+  }
+
+  public importCorrectionEntries(
+    incoming: Array<{
+      id?: string;
+      wrong: string;
+      correct: string;
+      match_mode?: MatchMode;
+      case_sensitive?: boolean;
+      enabled?: boolean;
+      source?: EntrySource;
+      notes?: string | null;
+      hit_count?: number;
+    }>
+  ): { added: number; updated: number; skipped: number; entries: CorrectionEntryRecord[] } {
+    let added = 0;
+    let updated = 0;
+    let skipped = 0;
+
+    const beforeIds = new Set(this.listCorrectionEntries().map((e) => e.id));
+    for (const item of incoming) {
+      try {
+        const beforeCount = this.listCorrectionEntries().length;
+        const entry = this.upsertCorrectionEntry(item);
+        if (!beforeIds.has(entry.id) && this.listCorrectionEntries().length > beforeCount) {
+          added++;
+          beforeIds.add(entry.id);
+        } else {
+          updated++;
+        }
+      } catch {
+        skipped++;
+      }
+    }
+
+    return { added, updated, skipped, entries: this.listCorrectionEntries() };
+  }
+
+  public listCorrectionCandidates(
+    status: CandidateStatus | "all" = "pending",
+    limit = 100
+  ): CorrectionCandidateRecord[] {
+    const safeLimit = Math.max(1, Math.min(300, limit));
+    if (status === "all") {
+      const rows = this.db
+        .prepare("SELECT * FROM correction_candidates ORDER BY occurrence_count DESC, updated_at DESC LIMIT ?1")
+        .all(safeLimit) as Array<Record<string, unknown>>;
+      return rows.map((r) => this.mapCorrectionCandidate(r));
+    }
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM correction_candidates WHERE status = ?1 ORDER BY occurrence_count DESC, updated_at DESC LIMIT ?2"
+      )
+      .all(status, safeLimit) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapCorrectionCandidate(r));
+  }
+
+  public enqueueCorrectionCandidate(input: {
+    wrong: string;
+    correct: string;
+    suggested_mode?: MatchMode;
+    confidence?: CandidateConfidence;
+    category?: CandidateCategory;
+    reason?: string | null;
+    sample_before?: string | null;
+    sample_after?: string | null;
+    voice_log_id?: number | null;
+    force?: boolean;
+  }): { candidate: CorrectionCandidateRecord | null; queued: boolean; reason: string } {
+    const wrong = this.normalizeTerm(input.wrong);
+    const correct = this.normalizeTerm(input.correct);
+    if (!wrong || !correct || wrong === correct || wrong.length > 120 || correct.length > 120) {
+      return { candidate: null, queued: false, reason: "invalid" };
+    }
+
+    const wrongLower = wrong.toLowerCase();
+    const correctLower = correct.toLowerCase();
+
+    const existingDict = this.listCorrectionEntries().find(
+      (e) => e.wrong.toLowerCase() === wrongLower && e.correct.toLowerCase() === correctLower
+    );
+    if (existingDict) {
+      return { candidate: null, queued: false, reason: "already_in_dictionary" };
+    }
+
+    const existingRows = this.db
+      .prepare("SELECT * FROM correction_candidates WHERE LOWER(wrong) = ?1 AND LOWER(correct) = ?2")
+      .all(wrongLower, correctLower) as Array<Record<string, unknown>>;
+
+    const ignored = existingRows.find((r) => String(r.status) === "ignored");
+    if (ignored && !input.force) {
+      return { candidate: null, queued: false, reason: "ignored" };
+    }
+
+    const now = Math.floor(Date.now() / 1000);
+    const suggestedMode = this.normalizeMatchMode(input.suggested_mode, wrong);
+    const confidence: CandidateConfidence =
+      input.confidence === "high" || input.confidence === "low" ? input.confidence : "medium";
+    const category: CandidateCategory =
+      input.category === "proper_noun" || input.category === "spacing_grammar"
+        ? input.category
+        : "typo";
+    const reason = input.reason?.trim() || null;
+    const sampleBefore = input.sample_before?.trim() || null;
+    const sampleAfter = input.sample_after?.trim() || null;
+
+    const pending = existingRows.find((r) => String(r.status) === "pending");
+    if (pending) {
+      const id = Number(pending.id);
+      const nextCount = Number(pending.occurrence_count ?? 1) + 1;
+      const confRank = (c: string) => (c === "high" ? 3 : c === "medium" ? 2 : 1);
+      const bestConf =
+        confRank(confidence) >= confRank(String(pending.confidence ?? "medium"))
+          ? confidence
+          : String(pending.confidence);
+
+      this.db
+        .prepare(
+          `UPDATE correction_candidates
+           SET occurrence_count = ?1,
+               confidence = ?2,
+               category = ?3,
+               reason = COALESCE(?4, reason),
+               sample_before = COALESCE(?5, sample_before),
+               sample_after = COALESCE(?6, sample_after),
+               voice_log_id = COALESCE(?7, voice_log_id),
+               updated_at = ?8
+           WHERE id = ?9`
+        )
+        .run(
+          nextCount,
+          bestConf,
+          category,
+          reason,
+          sampleBefore,
+          sampleAfter,
+          input.voice_log_id ?? null,
+          now,
+          id
+        );
+      const row = this.db
+        .prepare("SELECT * FROM correction_candidates WHERE id = ?1")
+        .get(id) as Record<string, unknown>;
+      return { candidate: this.mapCorrectionCandidate(row), queued: true, reason: "updated_existing" };
+    }
+
+    const res = this.db
+      .prepare(
+        `INSERT INTO correction_candidates (
+          wrong, correct, suggested_mode, confidence, category, reason,
+          sample_before, sample_after, voice_log_id, occurrence_count, status, created_at, updated_at
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, 'pending', ?10, ?11)`
+      )
+      .run(
+        wrong,
+        correct,
+        suggestedMode,
+        confidence,
+        category,
+        reason,
+        sampleBefore,
+        sampleAfter,
+        input.voice_log_id ?? null,
+        now,
+        now
+      );
+    const row = this.db
+      .prepare("SELECT * FROM correction_candidates WHERE id = ?1")
+      .get(Number(res.lastInsertRowid)) as Record<string, unknown>;
+    return { candidate: this.mapCorrectionCandidate(row), queued: true, reason: "inserted" };
+  }
+
+  public resolveCorrectionCandidate(
+    id: number,
+    params: {
+      action: "approve" | "ignore";
+      wrong?: string;
+      correct?: string;
+      match_mode?: MatchMode;
+      notes?: string | null;
+    }
+  ): { candidate: CorrectionCandidateRecord; entry?: CorrectionEntryRecord } {
+    const existing = this.db
+      .prepare("SELECT * FROM correction_candidates WHERE id = ?1")
+      .get(id) as Record<string, unknown> | null;
+    if (!existing) {
+      throw new Error(`Correction candidate ${id} not found.`);
+    }
+    const current = this.mapCorrectionCandidate(existing);
+    const now = Math.floor(Date.now() / 1000);
+
+    if (params.action === "ignore") {
+      this.db
+        .prepare("UPDATE correction_candidates SET status = 'ignored', updated_at = ?1 WHERE id = ?2")
+        .run(now, id);
+      const updated = this.db
+        .prepare("SELECT * FROM correction_candidates WHERE id = ?1")
+        .get(id) as Record<string, unknown>;
+      return { candidate: this.mapCorrectionCandidate(updated) };
+    }
+
+    const finalWrong = params.wrong !== undefined ? this.normalizeTerm(params.wrong) : current.wrong;
+    const finalCorrect =
+      params.correct !== undefined ? this.normalizeTerm(params.correct) : current.correct;
+    const finalMode = params.match_mode ?? current.suggested_mode;
+    const notes = params.notes !== undefined ? params.notes : current.reason;
+
+    const entry = this.upsertCorrectionEntry({
+      wrong: finalWrong,
+      correct: finalCorrect,
+      match_mode: finalMode,
+      source: "ai_review",
+      notes,
+      enabled: true,
+    });
+
+    this.db
+      .prepare(
+        `UPDATE correction_candidates
+         SET wrong = ?1, correct = ?2, suggested_mode = ?3, status = 'approved', updated_at = ?4
+         WHERE id = ?5`
+      )
+      .run(entry.wrong, entry.correct, entry.match_mode, now, id);
+
+    const updated = this.db
+      .prepare("SELECT * FROM correction_candidates WHERE id = ?1")
+      .get(id) as Record<string, unknown>;
+    return { candidate: this.mapCorrectionCandidate(updated), entry };
+  }
+
+  public getVoiceLogsByIds(ids: number[]): VoiceLogRecord[] {
+    const validIds = ids.filter((id) => Number.isInteger(id) && id > 0);
+    if (validIds.length === 0) return [];
+    const placeholders = validIds.map((_, i) => `?${i + 1}`).join(", ");
+    const rows = this.db
+      .prepare(`SELECT * FROM voice_logs WHERE id IN (${placeholders}) ORDER BY timestamp DESC`)
+      .all(...validIds) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapVoiceLog(r));
+  }
+
+  public getUnanalyzedVoiceLogsForSpellcheck(limit = 20): VoiceLogRecord[] {
+    const safeLimit = Math.max(1, Math.min(50, limit));
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM voice_logs
+         WHERE COALESCE(spellcheck_analyzed, 0) = 0
+         ORDER BY timestamp DESC, id DESC
+         LIMIT ?1`
+      )
+      .all(safeLimit) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapVoiceLog(r));
+  }
+
+  public markVoiceLogsSpellcheckAnalyzed(ids: number[]): void {
+    const validIds = ids.filter((id) => Number.isInteger(id) && id > 0);
+    if (validIds.length === 0) return;
+    const placeholders = validIds.map((_, i) => `?${i + 1}`).join(", ");
+    this.db
+      .prepare(`UPDATE voice_logs SET spellcheck_analyzed = 1 WHERE id IN (${placeholders})`)
+      .run(...validIds);
   }
 }

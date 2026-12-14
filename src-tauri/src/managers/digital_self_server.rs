@@ -4,6 +4,11 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use specta::Type;
 use std::time::Duration;
 
+use crate::managers::dictionary::{
+    AnalyzeCorrectionsSummary, CandidateCategory, CandidateConfidence, CandidateStatus,
+    CorrectionEntry, DictionaryImportResult, MatchMode, NewCorrectionEntry, NewReviewCandidate,
+    ResolveReviewCandidateResult, ReviewCandidate, ReviewCandidateAction, UpdateCorrectionEntry,
+};
 use crate::managers::digital_self::{
     DigitalSelfOverview, MemoryStatsSnapshot, ScoredMemory, StandardDigitalSelfProfile,
     SynthesisEntry, SynthesisRunResult, VoiceLogsPage,
@@ -330,4 +335,290 @@ pub async fn search_memories(
     .await
     .map_err(|e| anyhow!("Failed to search memories on server: {}", e))?;
     decode_json(res).await
+}
+
+#[derive(Debug, Deserialize)]
+struct ServerDictionaryListRaw {
+    entries: Vec<CorrectionEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ServerDictionaryEntryRaw {
+    entry: CorrectionEntry,
+}
+
+#[derive(Debug, Deserialize)]
+struct ServerReviewCandidateRaw {
+    id: i64,
+    wrong: String,
+    correct: String,
+    suggested_mode: MatchMode,
+    confidence: CandidateConfidence,
+    category: CandidateCategory,
+    reason: Option<String>,
+    sample_before: Option<String>,
+    sample_after: Option<String>,
+    occurrence_count: u64,
+    status: CandidateStatus,
+    created_at: i64,
+    updated_at: i64,
+}
+
+impl From<ServerReviewCandidateRaw> for ReviewCandidate {
+    fn from(raw: ServerReviewCandidateRaw) -> Self {
+        Self {
+            id: raw.id.to_string(),
+            wrong: raw.wrong,
+            correct: raw.correct,
+            suggested_mode: raw.suggested_mode,
+            confidence: raw.confidence,
+            category: raw.category,
+            reason: raw.reason,
+            sample_before: raw.sample_before,
+            sample_after: raw.sample_after,
+            occurrence_count: raw.occurrence_count,
+            status: raw.status,
+            created_at: raw.created_at,
+            updated_at: raw.updated_at,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ServerReviewCandidatesListRaw {
+    candidates: Vec<ServerReviewCandidateRaw>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ServerEnqueueCandidatesRaw {
+    queued: usize,
+    skipped: usize,
+}
+
+#[derive(Debug, Deserialize)]
+struct ServerResolveCandidateRaw {
+    candidate: ServerReviewCandidateRaw,
+    entry: Option<CorrectionEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ServerAnalyzeRaw {
+    analyzed_logs: usize,
+    queued_candidates: usize,
+    skipped_existing: usize,
+    provider: String,
+    model: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ServerAnalyzeTextItem {
+    pub id: i64,
+    pub raw_text: String,
+    pub processed_text: Option<String>,
+    pub edited_text: Option<String>,
+}
+
+pub async fn fetch_dictionary(url: &str, token: &str) -> Result<Vec<CorrectionEntry>> {
+    let base = normalize_base_url(url)?;
+    let client = build_client(10)?;
+    let res = apply_auth(client.get(format!("{}/api/v1/dictionary", base)), token)
+        .send()
+        .await
+        .map_err(|e| anyhow!("Failed to fetch dictionary from server: {}", e))?;
+    let raw: ServerDictionaryListRaw = decode_json(res).await?;
+    Ok(raw.entries)
+}
+
+pub async fn upsert_dictionary_entry(
+    url: &str,
+    token: &str,
+    entry: &NewCorrectionEntry,
+) -> Result<CorrectionEntry> {
+    let base = normalize_base_url(url)?;
+    let client = build_client(10)?;
+    let res = apply_auth(client.post(format!("{}/api/v1/dictionary", base)), token)
+        .json(entry)
+        .send()
+        .await
+        .map_err(|e| anyhow!("Failed to save dictionary entry to server: {}", e))?;
+    let raw: ServerDictionaryEntryRaw = decode_json(res).await?;
+    Ok(raw.entry)
+}
+
+fn encode_path_segment(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(*b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+pub async fn update_dictionary_entry(
+    url: &str,
+    token: &str,
+    entry: &UpdateCorrectionEntry,
+) -> Result<CorrectionEntry> {
+    let base = normalize_base_url(url)?;
+    let client = build_client(10)?;
+    let encoded_id = encode_path_segment(&entry.id);
+    let res = apply_auth(
+        client.put(format!("{}/api/v1/dictionary/{}", base, encoded_id)),
+        token,
+    )
+    .json(entry)
+    .send()
+    .await
+    .map_err(|e| anyhow!("Failed to update dictionary entry on server: {}", e))?;
+    let raw: ServerDictionaryEntryRaw = decode_json(res).await?;
+    Ok(raw.entry)
+}
+
+pub async fn delete_dictionary_entry(url: &str, token: &str, id: &str) -> Result<()> {
+    let base = normalize_base_url(url)?;
+    let client = build_client(10)?;
+    let encoded_id = encode_path_segment(id);
+    let res = apply_auth(
+        client.delete(format!("{}/api/v1/dictionary/{}", base, encoded_id)),
+        token,
+    )
+    .send()
+    .await
+    .map_err(|e| anyhow!("Failed to delete dictionary entry on server: {}", e))?;
+    let _: serde_json::Value = decode_json(res).await?;
+    Ok(())
+}
+
+pub async fn import_dictionary_entries(
+    url: &str,
+    token: &str,
+    entries: &[CorrectionEntry],
+) -> Result<DictionaryImportResult> {
+    let base = normalize_base_url(url)?;
+    let client = build_client(20)?;
+    let res = apply_auth(
+        client.post(format!("{}/api/v1/dictionary/import", base)),
+        token,
+    )
+    .json(&serde_json::json!({ "entries": entries }))
+    .send()
+    .await
+    .map_err(|e| anyhow!("Failed to import dictionary entries to server: {}", e))?;
+    decode_json(res).await
+}
+
+pub async fn fetch_review_candidates(
+    url: &str,
+    token: &str,
+    status: Option<&str>,
+) -> Result<Vec<ReviewCandidate>> {
+    let base = normalize_base_url(url)?;
+    let client = build_client(10)?;
+    let res = apply_auth(
+        client.get(format!("{}/api/v1/correction-candidates", base)),
+        token,
+    )
+    .query(&[("status", status.unwrap_or("pending")), ("limit", "100")])
+    .send()
+    .await
+    .map_err(|e| anyhow!("Failed to fetch review candidates from server: {}", e))?;
+    let raw: ServerReviewCandidatesListRaw = decode_json(res).await?;
+    Ok(raw.candidates.into_iter().map(Into::into).collect())
+}
+
+pub async fn enqueue_review_candidates(
+    url: &str,
+    token: &str,
+    candidates: &[NewReviewCandidate],
+) -> Result<(usize, usize)> {
+    let base = normalize_base_url(url)?;
+    let client = build_client(10)?;
+    let res = apply_auth(
+        client.post(format!("{}/api/v1/correction-candidates", base)),
+        token,
+    )
+    .json(&serde_json::json!({ "candidates": candidates }))
+    .send()
+    .await
+    .map_err(|e| anyhow!("Failed to enqueue review candidates on server: {}", e))?;
+    let raw: ServerEnqueueCandidatesRaw = decode_json(res).await?;
+    Ok((raw.queued, raw.skipped))
+}
+
+pub async fn analyze_corrections(
+    url: &str,
+    token: &str,
+    texts: Vec<ServerAnalyzeTextItem>,
+    log_ids: Option<Vec<i64>>,
+    limit: Option<usize>,
+) -> Result<AnalyzeCorrectionsSummary> {
+    let base = normalize_base_url(url)?;
+    let client = build_client(60)?;
+    let mut body = serde_json::Map::new();
+    if !texts.is_empty() {
+        body.insert("texts".to_string(), serde_json::to_value(texts)?);
+    }
+    if let Some(ids) = log_ids {
+        body.insert("log_ids".to_string(), serde_json::to_value(ids)?);
+    }
+    if let Some(lim) = limit {
+        body.insert("limit".to_string(), serde_json::to_value(lim)?);
+    }
+    let res = apply_auth(
+        client.post(format!("{}/api/v1/correction-candidates/analyze", base)),
+        token,
+    )
+    .json(&serde_json::Value::Object(body))
+    .send()
+    .await
+    .map_err(|e| anyhow!("Failed to run spellcheck analysis on server: {}", e))?;
+    let raw: ServerAnalyzeRaw = decode_json(res).await?;
+    Ok(AnalyzeCorrectionsSummary {
+        analyzed_logs: raw.analyzed_logs,
+        queued_candidates: raw.queued_candidates,
+        skipped_existing: raw.skipped_existing,
+        provider: raw.provider,
+        model: raw.model,
+        via_server: true,
+    })
+}
+
+pub async fn resolve_review_candidate(
+    url: &str,
+    token: &str,
+    id: &str,
+    action: ReviewCandidateAction,
+    wrong: Option<String>,
+    correct: Option<String>,
+    match_mode: Option<MatchMode>,
+    notes: Option<String>,
+) -> Result<ResolveReviewCandidateResult> {
+    let base = normalize_base_url(url)?;
+    let client = build_client(10)?;
+    let encoded_id = encode_path_segment(id);
+    let res = apply_auth(
+        client.post(format!(
+            "{}/api/v1/correction-candidates/{}/resolve",
+            base, encoded_id
+        )),
+        token,
+    )
+    .json(&serde_json::json!({
+        "action": action,
+        "wrong": wrong,
+        "correct": correct,
+        "match_mode": match_mode,
+        "notes": notes,
+    }))
+    .send()
+    .await
+    .map_err(|e| anyhow!("Failed to resolve review candidate on server: {}", e))?;
+    let raw: ServerResolveCandidateRaw = decode_json(res).await?;
+    Ok(ResolveReviewCandidateResult {
+        candidate: raw.candidate.into(),
+        entry: raw.entry,
+    })
 }

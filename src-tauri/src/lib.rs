@@ -233,6 +233,22 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     app_handle.manage(tray::TrayState::new());
     app_handle.manage(TranscriptionJobManager::new(app_handle));
 
+    if let Some((srv_url, srv_token, _)) = digital_self_manager.server_config() {
+        let dict_bg = Arc::clone(&dictionary_manager);
+        tauri::async_runtime::spawn(async move {
+            match managers::digital_self_server::fetch_dictionary(&srv_url, &srv_token).await {
+                Ok(entries) => {
+                    if let Err(e) = dict_bg.replace_entries_from_server(entries) {
+                        log::warn!("Startup server dictionary cache update failed: {}", e);
+                    }
+                }
+                Err(e) => {
+                    log::debug!("Startup server dictionary sync skipped: {}", e);
+                }
+            }
+        });
+    }
+
     // Note: Shortcuts are NOT initialized here.
     // The frontend is responsible for calling the `initialize_shortcuts` command
     // after permissions are confirmed (on macOS) or after onboarding completes.
@@ -1257,6 +1273,8 @@ fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::digital_self::test_digital_self_server,
             commands::digital_self::sync_digital_self_to_server,
             commands::digital_self::get_digital_self_local_unsynced_count,
+            commands::dictionary::get_dictionary_sync_status,
+            commands::dictionary::sync_dictionary_with_server,
             commands::dictionary::get_dictionary_entries,
             commands::dictionary::add_dictionary_entry,
             commands::dictionary::update_dictionary_entry,
@@ -1265,6 +1283,9 @@ fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::dictionary::import_dictionary_json,
             commands::dictionary::get_dictionary_file_path,
             commands::dictionary::open_dictionary_file,
+            commands::dictionary::get_review_candidates,
+            commands::dictionary::resolve_review_candidate,
+            commands::dictionary::analyze_history_for_corrections,
             helpers::clamshell::is_laptop,
             notices::get_active_notices,
             notices::dismiss_notice,
@@ -1274,6 +1295,7 @@ fn build_specta_builder() -> Builder<tauri::Wry> {
             managers::history::HistoryUpdatePayload,
             managers::digital_self::DigitalSelfUpdatePayload,
             managers::dictionary::DictionaryUpdatePayload,
+            managers::dictionary::ReviewQueueUpdatePayload,
             managers::transcription_jobs::TranscriptionJob,
             managers::transcription::StreamTextEvent,
             managers::transcription::StreamPhaseEvent,

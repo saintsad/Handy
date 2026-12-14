@@ -172,3 +172,66 @@ export interface ServerConfig {
   shortTermModel: string;
   embeddingModel: string;
 }
+
+export type MatchMode = "exact" | "jamo_fuzzy" | "regex";
+export type EntrySource = "manual" | "history_edit" | "auto_learned" | "ai_review";
+export type CandidateConfidence = "high" | "medium" | "low";
+export type CandidateCategory = "proper_noun" | "typo" | "spacing_grammar";
+export type CandidateStatus = "pending" | "approved" | "ignored";
+
+export interface CorrectionEntryRecord {
+  id: string;
+  wrong: string;
+  correct: string;
+  match_mode: MatchMode;
+  case_sensitive: boolean;
+  enabled: boolean;
+  hit_count: number;
+  source: EntrySource;
+  notes: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface CorrectionCandidateRecord {
+  id: number;
+  wrong: string;
+  correct: string;
+  suggested_mode: MatchMode;
+  confidence: CandidateConfidence;
+  category: CandidateCategory;
+  reason: string | null;
+  sample_before: string | null;
+  sample_after: string | null;
+  voice_log_id: number | null;
+  occurrence_count: number;
+  status: CandidateStatus;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface AnalyzedCandidateItem {
+  wrong: string;
+  correct: string;
+  suggested_mode: MatchMode;
+  confidence: CandidateConfidence;
+  category: CandidateCategory;
+  reason: string | null;
+  queued: boolean;
+}
+
+export interface AnalyzedLogResult {
+  log_id: number;
+  original_text: string;
+  corrected_text: string;
+  candidates: AnalyzedCandidateItem[];
+}
+
+export interface AnalyzeCorrectionsResult {
+  analyzed_logs: number;
+  queued_candidates: number;
+  skipped_existing: number;
+  provider: string;
+  model: string;
+  items: AnalyzedLogResult[];
+}

@@ -285,4 +285,142 @@ describe("digital-self-server API", () => {
     expect(silentJson.text).toBe("");
     expect(silentJson.provider).toBe("silence-gate");
   });
+
+  it("manages correction candidates review queue, ignores rejected items, and syncs dictionary", async () => {
+    const { handler } = createTestHandler();
+
+    // 1. Enqueue candidates (with a duplicate occurrence to verify occurrence_count increments)
+    const enqueueRes = await handler(
+      new Request("http://localhost/api/v1/correction-candidates", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          candidates: [
+            {
+              wrong: "끌로드",
+              correct: "Claude",
+              confidence: "medium",
+              category: "proper_noun",
+              reason: "음차 표기",
+            },
+            {
+              wrong: "끌로드",
+              correct: "Claude",
+              confidence: "high",
+              category: "proper_noun",
+            },
+            {
+              wrong: "안돼요",
+              correct: "안되요",
+              confidence: "low",
+              category: "typo",
+            },
+          ],
+        }),
+      })
+    );
+    expect(enqueueRes.status).toBe(200);
+    const enqueueJson = (await enqueueRes.json()) as {
+      queued: number;
+      candidates: Array<{
+        id: number;
+        wrong: string;
+        correct: string;
+        occurrence_count: number;
+        confidence: string;
+      }>;
+    };
+    expect(enqueueJson.queued).toBe(3);
+    expect(enqueueJson.candidates.length).toBe(2);
+
+    const claudeCand = enqueueJson.candidates.find((c) => c.wrong === "끌로드")!;
+    expect(claudeCand.occurrence_count).toBe(2);
+    expect(claudeCand.confidence).toBe("high");
+
+    const badCand = enqueueJson.candidates.find((c) => c.wrong === "안돼요")!;
+
+    // 2. Approve the good candidate with slight edit
+    const approveRes = await handler(
+      new Request(`http://localhost/api/v1/correction-candidates/${claudeCand.id}/resolve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "approve",
+          wrong: "클로드",
+          correct: "Claude",
+          match_mode: "jamo_fuzzy",
+        }),
+      })
+    );
+    expect(approveRes.status).toBe(200);
+
+    // 3. Ignore the bad candidate
+    const ignoreRes = await handler(
+      new Request(`http://localhost/api/v1/correction-candidates/${badCand.id}/resolve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "ignore" }),
+      })
+    );
+    expect(ignoreRes.status).toBe(200);
+
+    // 4. Re-submitting the ignored or already-in-dictionary pair must be skipped
+    const reEnqueue = await handler(
+      new Request("http://localhost/api/v1/correction-candidates", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          candidates: [
+            { wrong: "클로드", correct: "Claude" },
+            { wrong: "안돼요", correct: "안되요" },
+          ],
+        }),
+      })
+    );
+    const reJson = (await reEnqueue.json()) as { queued: number; skipped: number };
+    expect(reJson.queued).toBe(0);
+    expect(reJson.skipped).toBe(2);
+
+    // 5. Verify dictionary reflects the approved entry and supports toggle/delete
+    const dictRes = await handler(new Request("http://localhost/api/v1/dictionary"));
+    const dictJson = (await dictRes.json()) as {
+      entries: Array<{ id: string; wrong: string; correct: string; enabled: boolean }>;
+    };
+    expect(dictJson.entries.length).toBe(1);
+    expect(dictJson.entries[0].wrong).toBe("클로드");
+    expect(dictJson.entries[0].correct).toBe("Claude");
+
+    // 6. Log analysis (offline fallback compares raw_text vs processed_text)
+    await handler(
+      new Request("http://localhost/api/v1/logs/batch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          logs: [
+            {
+              event_uuid: "spell-log-1",
+              device_id: "mac-1",
+              platform: "macos",
+              raw_text: "오늘 우타가 생겼다",
+              processed_text: "오늘 오타가 생겼다",
+            },
+          ],
+        }),
+      })
+    );
+    const analyzeRes = await handler(
+      new Request("http://localhost/api/v1/correction-candidates/analyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ limit: 5 }),
+      })
+    );
+    expect(analyzeRes.status).toBe(200);
+    const analyzeJson = (await analyzeRes.json()) as {
+      analyzed_logs: number;
+      queued_candidates: number;
+    };
+    expect(analyzeJson.analyzed_logs).toBe(1);
+    expect(analyzeJson.queued_candidates).toBe(1);
+  });
 });

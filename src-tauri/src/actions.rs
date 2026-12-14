@@ -1166,6 +1166,71 @@ impl ShortcutAction for TranscribeAction {
                                 capture_only || get_settings(&ah).digital_self_auto_capture;
                             let raw_for_digital_self = transcription.clone();
 
+                            // Safely queue localized AI post-processing diffs for user review
+                            // (never auto-activates rules without human approval).
+                            if post_process {
+                                if let Some(ref post_text) = processed.post_processed_text {
+                                    if post_text != &raw_for_digital_self {
+                                        if let Some(dict_state) =
+                                            ah.try_state::<Arc<DictionaryManager>>()
+                                        {
+                                            let dict_mgr = Arc::clone(&*dict_state);
+                                            let raw_snap = raw_for_digital_self.clone();
+                                            let post_snap = post_text.clone();
+                                            let srv_cfg = dsm.server_config();
+                                            tauri::async_runtime::spawn(async move {
+                                                let cands = dict_mgr
+                                                    .extract_candidates(&raw_snap, &post_snap);
+                                                let new_items: Vec<
+                                                    crate::managers::dictionary::NewReviewCandidate,
+                                                > = cands
+                                                    .into_iter()
+                                                    .filter(|c| {
+                                                        !c.already_in_dictionary
+                                                            && c.wrong.chars().count() <= 30
+                                                            && c.correct.chars().count() <= 30
+                                                    })
+                                                    .take(3)
+                                                    .map(|c| {
+                                                        crate::managers::dictionary::NewReviewCandidate {
+                                                            wrong: c.wrong,
+                                                            correct: c.correct,
+                                                            suggested_mode: Some(c.suggested_mode),
+                                                            confidence: Some(
+                                                                crate::managers::dictionary::CandidateConfidence::Medium,
+                                                            ),
+                                                            category: Some(
+                                                                crate::managers::dictionary::CandidateCategory::Typo,
+                                                            ),
+                                                            reason: Some(
+                                                                "AI 후처리 교정에서 자동 추출된 후보"
+                                                                    .to_string(),
+                                                            ),
+                                                            sample_before: Some(raw_snap.clone()),
+                                                            sample_after: Some(post_snap.clone()),
+                                                        }
+                                                    })
+                                                    .collect();
+                                                if new_items.is_empty() {
+                                                    return;
+                                                }
+                                                if let Some((srv_url, srv_token, _)) = srv_cfg {
+                                                    let _ = crate::managers::digital_self_server::enqueue_review_candidates(
+                                                        &srv_url,
+                                                        &srv_token,
+                                                        &new_items,
+                                                    )
+                                                    .await;
+                                                } else {
+                                                    let _ = dict_mgr
+                                                        .enqueue_review_candidates(new_items);
+                                                }
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+
                             // Save to history first if WAV was saved so we can link its ID
                             let history_entry_id = if wav_saved {
                                 match hm.save_entry(

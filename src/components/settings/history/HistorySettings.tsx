@@ -16,6 +16,7 @@ import {
   Pencil,
   Plus,
   RotateCcw,
+  Sparkles,
   Star,
   Trash2,
   Undo2,
@@ -138,6 +139,8 @@ export const HistorySettings: React.FC = () => {
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [hasMore, setHasMore] = useState(true);
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
+  const [analyzing, setAnalyzing] = useState(false);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const entriesRef = useRef<HistoryEntry[]>([]);
   const loadingRef = useRef(false);
@@ -309,6 +312,44 @@ export const HistorySettings: React.FC = () => {
     }
   };
 
+  const toggleSelected = (id: number) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const analyzeSelected = async () => {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0 || analyzing) return;
+    setAnalyzing(true);
+    try {
+      const res = await commands.analyzeHistoryForCorrections(ids);
+      if (res.status === "ok") {
+        const s = res.data;
+        notify({
+          title: t(
+            s.via_server
+              ? "settings.history.analyzeCompleteServer"
+              : "settings.history.analyzeCompleteLocal",
+            {
+              logs: s.analyzed_logs,
+              candidates: s.queued_candidates,
+              model: s.model,
+            },
+          ),
+        });
+        setSelectedIds(new Set());
+      } else {
+        notify({ title: res.error });
+      }
+    } finally {
+      setAnalyzing(false);
+    }
+  };
+
   let content: React.ReactNode;
 
   if (loading) {
@@ -336,6 +377,8 @@ export const HistorySettings: React.FC = () => {
                 key={entry.id}
                 entry={entry}
                 job={jobs[entry.id]}
+                selected={selectedIds.has(entry.id)}
+                onToggleSelected={() => toggleSelected(entry.id)}
                 onToggleSaved={() => toggleSaved(entry.id)}
                 onCopyText={() => copyToClipboard(entry.transcription_text)}
                 getAudioUrl={getAudioUrl}
@@ -362,6 +405,34 @@ export const HistorySettings: React.FC = () => {
             </h2>
           </div>
           <div className="flex items-center gap-2">
+            {selectedIds.size > 0 && (
+              <>
+                <Button
+                  onClick={() => void analyzeSelected()}
+                  disabled={analyzing}
+                  variant="primary"
+                  size="sm"
+                  className="flex items-center gap-1.5"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>
+                    {analyzing
+                      ? t("settings.history.analyzingSelected")
+                      : t("settings.history.analyzeSelected", {
+                          count: selectedIds.size,
+                        })}
+                  </span>
+                </Button>
+                <Button
+                  onClick={() => setSelectedIds(new Set())}
+                  disabled={analyzing}
+                  variant="secondary"
+                  size="sm"
+                >
+                  {t("settings.history.clearSelection")}
+                </Button>
+              </>
+            )}
             <HeaderButton
               onClick={transcribeFile}
               label={t("settings.history.transcribeFile")}
@@ -385,6 +456,8 @@ export const HistorySettings: React.FC = () => {
 interface HistoryEntryProps {
   entry: HistoryEntry;
   job?: ActiveJobStatus;
+  selected: boolean;
+  onToggleSelected: () => void;
   onToggleSaved: () => void;
   onCopyText: () => Promise<boolean>;
   getAudioUrl: (fileName: string) => Promise<string | null>;
@@ -396,6 +469,8 @@ interface HistoryEntryProps {
 const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
   entry,
   job,
+  selected,
+  onToggleSelected,
   onToggleSaved,
   onCopyText,
   getAudioUrl,
@@ -548,6 +623,14 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
     <div className="px-4 py-2 pb-5 flex flex-col gap-3">
       <div className="flex justify-between items-center gap-3">
         <div className="flex items-center gap-2 min-w-0">
+          <input
+            type="checkbox"
+            checked={selected}
+            onChange={onToggleSelected}
+            disabled={!hasTranscription || retrying}
+            aria-label={t("settings.history.selectForAnalysis")}
+            className="w-3.5 h-3.5 rounded border-line accent-logo-primary cursor-pointer shrink-0"
+          />
           <p className="text-sm font-medium shrink-0">{formattedDate}</p>
           {entry.original_transcription_text && (
             <Badge variant="secondary" className="px-2 py-0.5 shrink-0">

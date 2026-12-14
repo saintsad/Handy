@@ -683,6 +683,27 @@
           "jamoFuzzy": "Jamo Fuzzy",
           "exact": "Exact",
           "regex": "Regex"
+        },
+        "modeServer": "Server Synced",
+        "modeLocal": "Local Only",
+        "serverManagedHint": "Managed via Digital Self Server ({{url}})",
+        "localManagedHint": "Managed locally in this app",
+        "syncNow": "Sync Now",
+        "openDashboard": "Open Dashboard",
+        "serverSynced": "Synced correction dictionary with server",
+        "review": {
+          "title": "Pending AI Review ({{count}})",
+          "subtitle": "Approve, edit, or ignore before rules activate",
+          "confidenceHigh": "High Confidence",
+          "confidenceMedium": "Uncertain",
+          "confidenceLow": "Check Needed",
+          "categoryProperNoun": "Proper Noun",
+          "categoryTypo": "Typo / Sound",
+          "categoryGrammar": "Grammar",
+          "occurrences": "{{count}}x",
+          "approve": "Approve rule",
+          "ignore": "Ignore candidate",
+          "approvedToast": "Approved \"{{wrong}} → {{correct}}\" into dictionary"
         }
       }
     },
@@ -805,7 +826,13 @@
       "saveEdit": "Save",
       "cancelEdit": "Cancel",
       "learnCandidatesLabel": "Add to dictionary:",
-      "learnedRuleToast": "Added \"{{wrong}} → {{correct}}\" to dictionary"
+      "learnedRuleToast": "Added \"{{wrong}} → {{correct}}\" to dictionary",
+      "selectForAnalysis": "Select for AI spellcheck analysis",
+      "analyzeSelected": "Analyze Errors ({{count}})",
+      "analyzingSelected": "Analyzing...",
+      "clearSelection": "Clear",
+      "analyzeCompleteServer": "Sent {{logs}} log(s) to server ({{model}}): {{candidates}} candidate(s) queued for review",
+      "analyzeCompleteLocal": "Analyzed {{logs}} log(s) with {{model}}: {{candidates}} candidate(s) queued for review"
     },
     "debug": {
       "title": "ดีบัก",

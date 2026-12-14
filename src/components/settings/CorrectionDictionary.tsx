@@ -1,11 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   Check,
   Copy,
+  ExternalLink,
   FileCode2,
   Pencil,
   Plus,
+  RefreshCw,
+  Sparkles,
   Trash2,
   Upload,
   X,
@@ -13,8 +17,12 @@ import {
 import {
   commands,
   events,
+  type CandidateCategory,
+  type CandidateConfidence,
   type CorrectionEntry,
+  type DictionarySyncStatus,
   type MatchMode,
+  type ReviewCandidate,
 } from "@/bindings";
 import { notify } from "@/stores/noticeStore";
 import { isComposingKeyEvent } from "@/lib/utils/keyboard";
@@ -31,8 +39,7 @@ interface CorrectionDictionaryProps {
   grouped?: boolean;
 }
 
-const containsHangul = (text: string): boolean =>
-  /[\uAC00-\uD7A3]/.test(text);
+const containsHangul = (text: string): boolean => /[\uAC00-\uD7A3]/.test(text);
 
 const inferDefaultMatchMode = (wrong: string): MatchMode =>
   containsHangul(wrong) && [...wrong.trim()].length >= 2
@@ -43,8 +50,19 @@ export const CorrectionDictionary: React.FC<CorrectionDictionaryProps> =
   React.memo(({ descriptionMode = "tooltip", grouped = false }) => {
     const { t } = useTranslation();
     const [entries, setEntries] = useState<CorrectionEntry[]>([]);
+    const [candidates, setCandidates] = useState<ReviewCandidate[]>([]);
+    const [syncStatus, setSyncStatus] = useState<DictionarySyncStatus>({
+      server_connected: false,
+      server_url: null,
+    });
+    const [syncing, setSyncing] = useState(false);
     const [loading, setLoading] = useState(true);
     const [busy, setBusy] = useState(false);
+
+    // Inline candidate draft edits before approval
+    const [candDrafts, setCandDrafts] = useState<
+      Record<string, { wrong: string; correct: string; mode: MatchMode }>
+    >({});
 
     // Add form state
     const [wrong, setWrong] = useState("");
@@ -97,13 +115,21 @@ export const CorrectionDictionary: React.FC<CorrectionDictionaryProps> =
       [t],
     );
 
-    const loadEntries = useCallback(async () => {
+    const loadAll = useCallback(async () => {
       try {
-        const res = await commands.getDictionaryEntries();
-        if (res.status === "ok") {
-          setEntries(res.data);
+        const [statusRes, entriesRes, candsRes] = await Promise.all([
+          commands.getDictionarySyncStatus(),
+          commands.getDictionaryEntries(),
+          commands.getReviewCandidates("pending"),
+        ]);
+        setSyncStatus(statusRes);
+        if (entriesRes.status === "ok") {
+          setEntries(entriesRes.data);
         } else {
-          notify({ title: res.error });
+          notify({ title: entriesRes.error });
+        }
+        if (candsRes.status === "ok") {
+          setCandidates(candsRes.data);
         }
       } catch (err) {
         console.error("Failed to load dictionary entries:", err);
@@ -113,16 +139,145 @@ export const CorrectionDictionary: React.FC<CorrectionDictionaryProps> =
     }, []);
 
     useEffect(() => {
-      loadEntries();
-      const unlistenPromise = events.dictionaryUpdatePayload.listen((event) => {
+      void loadAll();
+      const unlistenDict = events.dictionaryUpdatePayload.listen((event) => {
         if (event.payload.action === "changed") {
           setEntries(event.payload.entries);
         }
       });
+      const unlistenQueue = events.reviewQueueUpdatePayload.listen((event) => {
+        if (event.payload.action === "changed") {
+          setCandidates(event.payload.candidates);
+        }
+      });
       return () => {
-        unlistenPromise.then((unlisten) => unlisten());
+        unlistenDict.then((unlisten) => unlisten());
+        unlistenQueue.then((unlisten) => unlisten());
       };
-    }, [loadEntries]);
+    }, [loadAll]);
+
+    const handleSyncServer = async () => {
+      if (syncing) return;
+      setSyncing(true);
+      try {
+        const [dictRes, candsRes] = await Promise.all([
+          commands.syncDictionaryWithServer(),
+          commands.getReviewCandidates("pending"),
+        ]);
+        if (dictRes.status === "ok") {
+          setEntries(dictRes.data);
+          notify({
+            title: t("settings.advanced.correctionDictionary.serverSynced"),
+          });
+        } else {
+          notify({ title: dictRes.error });
+        }
+        if (candsRes.status === "ok") {
+          setCandidates(candsRes.data);
+        }
+      } finally {
+        setSyncing(false);
+      }
+    };
+
+    const getCandidateDraft = (cand: ReviewCandidate) =>
+      candDrafts[cand.id] ?? {
+        wrong: cand.wrong,
+        correct: cand.correct,
+        mode: cand.suggested_mode,
+      };
+
+    const updateCandidateDraft = (
+      cand: ReviewCandidate,
+      patch: Partial<{ wrong: string; correct: string; mode: MatchMode }>,
+    ) => {
+      const current = getCandidateDraft(cand);
+      setCandDrafts((prev) => ({
+        ...prev,
+        [cand.id]: { ...current, ...patch },
+      }));
+    };
+
+    const handleResolveCandidate = async (
+      cand: ReviewCandidate,
+      action: "approve" | "ignore",
+    ) => {
+      if (busy) return;
+      setBusy(true);
+      try {
+        const draft = getCandidateDraft(cand);
+        const res = await commands.resolveReviewCandidate(
+          cand.id,
+          action,
+          action === "approve" ? draft.wrong.trim() : null,
+          action === "approve" ? draft.correct.trim() : null,
+          action === "approve" ? draft.mode : null,
+          null,
+        );
+        if (res.status === "ok") {
+          setCandidates((prev) => prev.filter((item) => item.id !== cand.id));
+          setCandDrafts((prev) => {
+            const next = { ...prev };
+            delete next[cand.id];
+            return next;
+          });
+          if (action === "approve" && res.data.entry) {
+            const approvedEntry = res.data.entry;
+            setEntries((prev) => [
+              approvedEntry,
+              ...prev.filter((e) => e.id !== approvedEntry.id),
+            ]);
+            notify({
+              title: t(
+                "settings.advanced.correctionDictionary.review.approvedToast",
+                {
+                  wrong: approvedEntry.wrong,
+                  correct: approvedEntry.correct,
+                },
+              ),
+            });
+          }
+        } else {
+          notify({ title: res.error });
+        }
+      } finally {
+        setBusy(false);
+      }
+    };
+
+    const confidenceLabel = (c: CandidateConfidence) => {
+      switch (c) {
+        case "high":
+          return t(
+            "settings.advanced.correctionDictionary.review.confidenceHigh",
+          );
+        case "low":
+          return t(
+            "settings.advanced.correctionDictionary.review.confidenceLow",
+          );
+        default:
+          return t(
+            "settings.advanced.correctionDictionary.review.confidenceMedium",
+          );
+      }
+    };
+
+    const categoryLabel = (cat: CandidateCategory) => {
+      switch (cat) {
+        case "proper_noun":
+          return t(
+            "settings.advanced.correctionDictionary.review.categoryProperNoun",
+          );
+        case "spacing_grammar":
+          return t(
+            "settings.advanced.correctionDictionary.review.categoryGrammar",
+          );
+        default:
+          return t(
+            "settings.advanced.correctionDictionary.review.categoryTypo",
+          );
+      }
+    };
 
     const handleWrongChange = (value: string) => {
       setWrong(value);
@@ -148,6 +303,11 @@ export const CorrectionDictionary: React.FC<CorrectionDictionaryProps> =
           notes: notes.trim() || null,
         });
         if (res.status === "ok") {
+          const addedEntry = res.data;
+          setEntries((prev) => [
+            addedEntry,
+            ...prev.filter((e) => e.id !== addedEntry.id),
+          ]);
           setWrong("");
           setCorrect("");
           setNotes("");
@@ -179,7 +339,12 @@ export const CorrectionDictionary: React.FC<CorrectionDictionaryProps> =
         enabled: !entry.enabled,
         notes: null,
       });
-      if (res.status === "error") {
+      if (res.status === "ok") {
+        const updated = res.data;
+        setEntries((prev) =>
+          prev.map((e) => (e.id === updated.id ? updated : e)),
+        );
+      } else {
         notify({ title: res.error });
       }
     };
@@ -217,6 +382,10 @@ export const CorrectionDictionary: React.FC<CorrectionDictionaryProps> =
           notes: editNotes.trim(),
         });
         if (res.status === "ok") {
+          const updated = res.data;
+          setEntries((prev) =>
+            prev.map((e) => (e.id === updated.id ? updated : e)),
+          );
           cancelEdit();
         } else {
           notify({ title: res.error });
@@ -228,7 +397,9 @@ export const CorrectionDictionary: React.FC<CorrectionDictionaryProps> =
 
     const handleDelete = async (id: string) => {
       const res = await commands.deleteDictionaryEntry(id);
-      if (res.status === "error") {
+      if (res.status === "ok") {
+        setEntries((prev) => prev.filter((e) => e.id !== id));
+      } else {
         notify({ title: res.error });
       }
     };
@@ -264,6 +435,7 @@ export const CorrectionDictionary: React.FC<CorrectionDictionaryProps> =
       try {
         const res = await commands.importDictionaryJson(importText);
         if (res.status === "ok") {
+          setEntries(res.data.entries);
           notify({
             title: t("settings.advanced.correctionDictionary.importSuccess", {
               added: res.data.added,
@@ -300,6 +472,223 @@ export const CorrectionDictionary: React.FC<CorrectionDictionaryProps> =
         layout="stacked"
       >
         <div className="space-y-3">
+          {/* Server vs Local management banner */}
+          <div className="rounded-lg border border-line bg-wash/50 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Badge
+                variant={syncStatus.server_connected ? "primary" : "secondary"}
+              >
+                {syncStatus.server_connected
+                  ? t("settings.advanced.correctionDictionary.modeServer")
+                  : t("settings.advanced.correctionDictionary.modeLocal")}
+              </Badge>
+              <span className="text-xs text-ink-3 truncate">
+                {syncStatus.server_connected && syncStatus.server_url
+                  ? t(
+                      "settings.advanced.correctionDictionary.serverManagedHint",
+                      { url: syncStatus.server_url },
+                    )
+                  : t(
+                      "settings.advanced.correctionDictionary.localManagedHint",
+                    )}
+              </span>
+            </div>
+            {syncStatus.server_connected && (
+              <div className="flex items-center gap-1.5">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={handleSyncServer}
+                  disabled={syncing}
+                  className="inline-flex items-center gap-1"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${syncing ? "animate-spin" : ""}`}
+                  />
+                  <span>
+                    {t("settings.advanced.correctionDictionary.syncNow")}
+                  </span>
+                </Button>
+                {syncStatus.server_url && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      if (syncStatus.server_url) {
+                        void openUrl(syncStatus.server_url).catch(
+                          console.error,
+                        );
+                      }
+                    }}
+                    className="inline-flex items-center gap-1"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>
+                      {t(
+                        "settings.advanced.correctionDictionary.openDashboard",
+                      )}
+                    </span>
+                  </Button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Pending AI Review Queue */}
+          {candidates.length > 0 && (
+            <div className="rounded-lg border border-logo-primary/30 bg-logo-primary/5 p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-text">
+                  <Sparkles className="w-3.5 h-3.5 text-logo-primary" />
+                  <span>
+                    {t("settings.advanced.correctionDictionary.review.title", {
+                      count: candidates.length,
+                    })}
+                  </span>
+                </div>
+                <span className="text-xs text-ink-3">
+                  {t("settings.advanced.correctionDictionary.review.subtitle")}
+                </span>
+              </div>
+
+              <div className="space-y-2 max-h-72 overflow-y-auto">
+                {candidates.map((cand) => {
+                  const draft = getCandidateDraft(cand);
+                  return (
+                    <div
+                      key={cand.id}
+                      className="rounded-md border border-line bg-background p-2.5 space-y-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge
+                            variant={
+                              cand.confidence === "high"
+                                ? "primary"
+                                : "secondary"
+                            }
+                            className="px-1.5 py-0.5 text-[11px]"
+                          >
+                            {confidenceLabel(cand.confidence)}
+                          </Badge>
+                          <Badge
+                            variant="secondary"
+                            className="px-1.5 py-0.5 text-[11px]"
+                          >
+                            {categoryLabel(cand.category)}
+                          </Badge>
+                          {cand.occurrence_count > 1 && (
+                            <Badge
+                              variant="secondary"
+                              className="px-1.5 py-0.5 text-[11px]"
+                            >
+                              {t(
+                                "settings.advanced.correctionDictionary.review.occurrences",
+                                { count: cand.occurrence_count },
+                              )}
+                            </Badge>
+                          )}
+                        </div>
+                        {cand.reason && (
+                          <span className="text-xs text-ink-3 truncate max-w-xs">
+                            {cand.reason}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 items-center">
+                        <div className="sm:col-span-4">
+                          <Input
+                            type="text"
+                            value={draft.wrong}
+                            onChange={(e) =>
+                              updateCandidateDraft(cand, {
+                                wrong: e.target.value,
+                              })
+                            }
+                            variant="compact"
+                            className="w-full"
+                            disabled={busy}
+                          />
+                        </div>
+                        <div className="sm:col-span-4">
+                          <Input
+                            type="text"
+                            value={draft.correct}
+                            onChange={(e) =>
+                              updateCandidateDraft(cand, {
+                                correct: e.target.value,
+                              })
+                            }
+                            variant="compact"
+                            className="w-full"
+                            disabled={busy}
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <Dropdown
+                            options={modeOptions}
+                            selectedValue={draft.mode}
+                            onSelect={(val) =>
+                              updateCandidateDraft(cand, {
+                                mode: val as MatchMode,
+                              })
+                            }
+                            tone="neutral"
+                            disabled={busy}
+                            className="w-full"
+                          />
+                        </div>
+                        <div className="sm:col-span-2 flex items-center justify-end gap-1">
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            onClick={() =>
+                              void handleResolveCandidate(cand, "approve")
+                            }
+                            disabled={
+                              !draft.wrong.trim() ||
+                              !draft.correct.trim() ||
+                              busy
+                            }
+                            title={t(
+                              "settings.advanced.correctionDictionary.review.approve",
+                            )}
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() =>
+                              void handleResolveCandidate(cand, "ignore")
+                            }
+                            disabled={busy}
+                            title={t(
+                              "settings.advanced.correctionDictionary.review.ignore",
+                            )}
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </Button>
+                        </div>
+                      </div>
+
+                      {cand.sample_before && (
+                        <p className="text-[11px] text-ink-3 line-clamp-2">
+                          {cand.sample_before}
+                          {cand.sample_after &&
+                          cand.sample_after !== cand.sample_before
+                            ? ` → ${cand.sample_after}`
+                            : ""}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs text-ink-3">
@@ -483,10 +872,7 @@ export const CorrectionDictionary: React.FC<CorrectionDictionaryProps> =
                 const isEditing = editingId === entry.id;
                 if (isEditing) {
                   return (
-                    <div
-                      key={entry.id}
-                      className="p-2.5 space-y-2 bg-wash/40"
-                    >
+                    <div key={entry.id} className="p-2.5 space-y-2 bg-wash/40">
                       <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
                         <div className="sm:col-span-4">
                           <Input

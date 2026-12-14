@@ -4,11 +4,17 @@ import { join } from "node:path";
 import { DigitalSelfStore } from "./db";
 import { LlmGateway, type LlmChatMessage } from "./llm";
 import type {
+  AnalyzeCorrectionsResult,
+  AnalyzedCandidateItem,
+  AnalyzedLogResult,
   AskResult,
   BatchIngestResult,
+  CandidateCategory,
+  CandidateConfidence,
   ChatResult,
   DigitalSelfSnapshot,
   JarvisMode,
+  MatchMode,
   MemoryTier,
   SynthesisProgress,
   SynthesizeResult,
@@ -823,6 +829,272 @@ export class DigitalSelfEngine {
         score: Number(s.final_score.toFixed(3)),
       })),
       usedLogsCount: relevantLogs.length,
+    };
+  }
+
+  public async analyzeLogsForCorrections(options?: {
+    logIds?: number[];
+    limit?: number;
+    texts?: Array<{
+      id?: number;
+      raw_text: string;
+      processed_text?: string | null;
+      edited_text?: string | null;
+    }>;
+  }): Promise<AnalyzeCorrectionsResult> {
+    const targetItems: Array<{
+      log_id: number;
+      raw_text: string;
+      reference_text: string;
+      fromDb: boolean;
+    }> = [];
+
+    if (Array.isArray(options?.texts) && options.texts.length > 0) {
+      options.texts.forEach((item, idx) => {
+        const raw = (item.raw_text || "").trim();
+        if (!raw) return;
+        const ref = (item.edited_text || item.processed_text || raw).trim();
+        targetItems.push({
+          log_id: typeof item.id === "number" ? item.id : -(idx + 1),
+          raw_text: raw,
+          reference_text: ref,
+          fromDb: false,
+        });
+      });
+    } else if (Array.isArray(options?.logIds) && options.logIds.length > 0) {
+      const logs = this.store.getVoiceLogsByIds(options.logIds);
+      for (const l of logs) {
+        targetItems.push({
+          log_id: l.id,
+          raw_text: l.raw_text,
+          reference_text: effectiveText(l),
+          fromDb: true,
+        });
+      }
+    } else {
+      const limit = Math.max(1, Math.min(30, options?.limit ?? 15));
+      const logs = this.store.getUnanalyzedVoiceLogsForSpellcheck(limit);
+      for (const l of logs) {
+        targetItems.push({
+          log_id: l.id,
+          raw_text: l.raw_text,
+          reference_text: effectiveText(l),
+          fromDb: true,
+        });
+      }
+    }
+
+    if (targetItems.length === 0) {
+      return {
+        analyzed_logs: 0,
+        queued_candidates: 0,
+        skipped_existing: 0,
+        provider: this.llm.isConfigured() ? "configured" : "none",
+        model: this.llm.getShortTermModel() || "none",
+        items: [],
+      };
+    }
+
+    const dbIdsToMark = targetItems.filter((t) => t.fromDb).map((t) => t.log_id);
+    let queuedCount = 0;
+    let skippedExisting = 0;
+    const results: AnalyzedLogResult[] = [];
+    let providerLabel = "offline-heuristic";
+    let modelLabel = "heuristic";
+
+    if (this.llm.isConfigured()) {
+      const dictSummary = this.store
+        .listCorrectionEntries()
+        .slice(0, 60)
+        .map((e) => `- "${e.wrong}" -> "${e.correct}"`)
+        .join("\n");
+
+      const systemPrompt = [
+        "당신은 한국어/영어 혼합 음성인식(STT) 오탈자 및 고유명사 판별 전문가입니다.",
+        "사용자의 음성 입력 로그를 읽고, 발음 오인식·오탈자·영어/기술 고유명사의 잘못된 한글 음차를 찾아 교정 후보를 제안하세요.",
+        "",
+        "핵심 규칙:",
+        "1. 교정 사전(Dictionary) 후보에는 반드시 **재사용 가능한 단어/구절 단위(1~4어절)**만 추출하세요.",
+        "2. 양쪽에 공통으로 붙은 한국어 조사(은/는/이/가/을/를/에서/으로/와/과 등)는 떼고 어간만 적으세요. (예: '우타가'->'오타가' 대신 '우타'->'오타')",
+        "3. 단순 띄어쓰기, 문장부호, 어미 변화('했어'->'했습니다')는 `corrected_text`에는 반영하되, 사전에 들어가면 부작용이 크므로 `candidates`에 넣지 마세요. (정말 경계선인 경우만 `category: \"spacing_grammar\"`, `confidence: \"low\"`로 표시)",
+        "4. `confidence`: 명백한 오타/고유명사면 `high`, 문맥상 긴가민가하면 `medium` 또는 `low`로 표시해 사용자가 최종 판단하게 하세요.",
+        "5. `category`: 고유명사/외래어/브랜드/기술용어는 `proper_noun`, 발음 오인식/오탈자는 `typo`, 띄어쓰기/문법은 `spacing_grammar`.",
+        "6. `suggested_mode`: 한글 발음 오인식(2글자 이상)은 `jamo_fuzzy`, 영문/짧은 단어/정확 일치는 `exact`.",
+        "7. 이미 아래 기존 사전에 등록된 항목과 동일한 것은 제외하세요.",
+        dictSummary ? `\n[기존 교정 사전]\n${dictSummary}` : "",
+        "",
+        "반드시 아래 JSON 형식만 출력하세요 (마크다운 설명 금지):",
+        '{"items":[{"log_id":1,"corrected_text":"...","candidates":[{"wrong":"...","correct":"...","suggested_mode":"jamo_fuzzy","confidence":"high","category":"typo","reason":"짧은 이유"}]}]}',
+      ].join("\n");
+
+      const payloadText = JSON.stringify(
+        targetItems.map((t) => ({
+          log_id: t.log_id,
+          raw_text: t.raw_text,
+          current_text: t.reference_text,
+        }))
+      );
+
+      const messages: LlmChatMessage[] = [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: payloadText },
+      ];
+
+      const llmRes = await this.llm.complete(messages, 0.1, {
+        modelOverride: this.llm.getShortTermModel() || undefined,
+        disableThinking: true,
+      });
+
+      if (llmRes) {
+        providerLabel = llmRes.provider;
+        modelLabel = llmRes.model;
+        interface ParsedSpellcheckCandidate {
+          wrong?: string;
+          correct?: string;
+          suggested_mode?: string;
+          confidence?: string;
+          category?: string;
+          reason?: string;
+        }
+        interface ParsedSpellcheckItem {
+          log_id?: number;
+          corrected_text?: string;
+          candidates?: ParsedSpellcheckCandidate[];
+        }
+        const parsed = parseJsonObjectFromLlm(llmRes.text) as {
+          items?: ParsedSpellcheckItem[];
+        } | null;
+
+        const byId = new Map<number, ParsedSpellcheckItem>();
+        for (const item of parsed?.items ?? []) {
+          if (typeof item.log_id === "number") {
+            byId.set(item.log_id, item);
+          }
+        }
+
+        for (const target of targetItems) {
+          const matched = byId.get(target.log_id);
+          const correctedText = (matched?.corrected_text || target.reference_text).trim();
+          const analyzedCandidates: AnalyzedCandidateItem[] = [];
+
+          for (const rawCand of matched?.candidates ?? []) {
+            const wrong = (rawCand.wrong || "").trim();
+            const correct = (rawCand.correct || "").trim();
+            if (!wrong || !correct || wrong === correct) continue;
+
+            const mode: MatchMode =
+              rawCand.suggested_mode === "exact" || rawCand.suggested_mode === "regex"
+                ? rawCand.suggested_mode
+                : "jamo_fuzzy";
+            const confidence: CandidateConfidence =
+              rawCand.confidence === "high" || rawCand.confidence === "low"
+                ? rawCand.confidence
+                : "medium";
+            const category: CandidateCategory =
+              rawCand.category === "proper_noun" || rawCand.category === "spacing_grammar"
+                ? rawCand.category
+                : "typo";
+            const reason = rawCand.reason?.trim() || null;
+
+            let queued = false;
+            if (category !== "spacing_grammar") {
+              const enqueued = this.store.enqueueCorrectionCandidate({
+                wrong,
+                correct,
+                suggested_mode: mode,
+                confidence,
+                category,
+                reason,
+                sample_before: target.raw_text,
+                sample_after: correctedText,
+                voice_log_id: target.fromDb ? target.log_id : null,
+              });
+              if (enqueued.queued) {
+                queued = true;
+                queuedCount++;
+              } else if (enqueued.reason === "already_in_dictionary" || enqueued.reason === "ignored") {
+                skippedExisting++;
+              }
+            }
+
+            analyzedCandidates.push({
+              wrong,
+              correct,
+              suggested_mode: mode,
+              confidence,
+              category,
+              reason,
+              queued,
+            });
+          }
+
+          results.push({
+            log_id: target.log_id,
+            original_text: target.raw_text,
+            corrected_text: correctedText,
+            candidates: analyzedCandidates,
+          });
+        }
+      }
+    } else {
+      // Offline heuristic fallback: compare raw_text vs edited/processed text token-by-token
+      for (const target of targetItems) {
+        const candidates: AnalyzedCandidateItem[] = [];
+        if (target.reference_text !== target.raw_text) {
+          const rawTokens = target.raw_text.split(/\s+/);
+          const refTokens = target.reference_text.split(/\s+/);
+          if (rawTokens.length === refTokens.length) {
+            for (let i = 0; i < rawTokens.length; i++) {
+              const w = rawTokens[i].replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+              const c = refTokens[i].replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+              if (w && c && w !== c) {
+                const mode: MatchMode = /[\uac00-\ud7a3]/.test(w) ? "jamo_fuzzy" : "exact";
+                const enqueued = this.store.enqueueCorrectionCandidate({
+                  wrong: w,
+                  correct: c,
+                  suggested_mode: mode,
+                  confidence: "medium",
+                  category: "typo",
+                  reason: "이전 수정 내역과 원문 차이에서 추출됨",
+                  sample_before: target.raw_text,
+                  sample_after: target.reference_text,
+                  voice_log_id: target.fromDb ? target.log_id : null,
+                });
+                if (enqueued.queued) queuedCount++;
+                else skippedExisting++;
+                candidates.push({
+                  wrong: w,
+                  correct: c,
+                  suggested_mode: mode,
+                  confidence: "medium",
+                  category: "typo",
+                  reason: "이전 수정 내역과 원문 차이에서 추출됨",
+                  queued: enqueued.queued,
+                });
+              }
+            }
+          }
+        }
+        results.push({
+          log_id: target.log_id,
+          original_text: target.raw_text,
+          corrected_text: target.reference_text,
+          candidates,
+        });
+      }
+    }
+
+    if (dbIdsToMark.length > 0) {
+      this.store.markVoiceLogsSpellcheckAnalyzed(dbIdsToMark);
+    }
+
+    return {
+      analyzed_logs: targetItems.length,
+      queued_candidates: queuedCount,
+      skipped_existing: skippedExisting,
+      provider: providerLabel,
+      model: modelLabel,
+      items: results,
     };
   }
 

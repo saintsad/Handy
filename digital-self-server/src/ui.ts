@@ -163,6 +163,32 @@ export function renderWebConsoleHtml(
     }
     .badge.done { color: var(--accent-2); background: #132d21; }
     .badge.pending { color: var(--warn); background: #332710; }
+    .badge.danger { color: #fca5a5; background: #3b181c; }
+    .cand-card {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .cand-inputs {
+      display: grid;
+      grid-template-columns: 1fr auto 1fr 120px auto auto;
+      gap: 6px;
+      align-items: center;
+    }
+    @media (max-width: 780px) {
+      .cand-inputs { grid-template-columns: 1fr; }
+    }
+    .scroll-box {
+      max-height: 320px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
     .status { font-size: 12px; color: var(--muted); min-height: 18px; }
     code { background: var(--panel-2); padding: 2px 6px; border-radius: 5px; font-size: 12px; }
     .progress-panel {
@@ -232,6 +258,8 @@ export function renderWebConsoleHtml(
       <div class="stat"><div class="label">기억 파편</div><div class="val" id="stMem">-</div></div>
       <div class="stat"><div class="label">코어 기억 (Core)</div><div class="val" id="stCore">-</div></div>
       <div class="stat"><div class="label">통합 횟수</div><div class="val" id="stSynth">-</div></div>
+      <div class="stat"><div class="label">검수 대기 오탈자</div><div class="val" id="stPendingCandidates">-</div></div>
+      <div class="stat"><div class="label">교정 사전 규칙</div><div class="val" id="stDictCount">-</div></div>
     </div>
 
     <div class="progress-panel" id="progressPanel">
@@ -278,7 +306,13 @@ export function renderWebConsoleHtml(
           <span class="status" id="captureStatus"></span>
         </div>
 
-        <h2 style="margin-top: 6px;">최근 수집 로그</h2>
+        <div class="row" style="justify-content: space-between; margin-top: 6px;">
+          <h2 style="margin: 0;">최근 수집 로그</h2>
+          <div class="row">
+            <button class="secondary" style="padding: 5px 10px; font-size: 12px;" onclick="analyzeSelectedLogs()">선택 로그 AI 오탈자 분석</button>
+            <button class="secondary" style="padding: 5px 10px; font-size: 12px;" onclick="analyzeUnanalyzedLogs()">미분석 일괄 분석</button>
+          </div>
+        </div>
         <div class="log-list" id="logList"></div>
       </div>
 
@@ -306,7 +340,47 @@ export function renderWebConsoleHtml(
 
     <div class="card" style="margin-top: 16px;">
       <h2>
-        <span>3. Living Persona (persona.md)</span>
+        <span>3. 오탈자 AI 검수 대기열 & 통합 교정 사전 (Safe Human-in-the-Loop)</span>
+        <span class="status" id="dictStatus"></span>
+      </h2>
+      <div class="sub">
+        Gemini가 로그에서 추출한 오탈자/고유명사 후보를 여기서 빠르게 승인·수정·무시하세요. 승인된 규칙은 연결된 모든 Handy2 앱으로 동기화됩니다.
+      </div>
+      <div class="grid">
+        <div style="display: flex; flex-direction: column; gap: 10px;">
+          <div class="row" style="justify-content: space-between;">
+            <strong>검수 대기열 (Pending)</strong>
+            <div class="row">
+              <button class="green" style="padding: 5px 10px; font-size: 12px;" onclick="bulkResolveCandidates('approve')">선택 일괄 승인</button>
+              <button class="secondary" style="padding: 5px 10px; font-size: 12px;" onclick="bulkResolveCandidates('ignore')">선택 무시</button>
+            </div>
+          </div>
+          <div class="scroll-box" id="candidateList"></div>
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 10px;">
+          <div class="row" style="justify-content: space-between;">
+            <strong>통합 교정 사전 (Active Rules)</strong>
+            <input id="dictSearch" placeholder="사전 검색..." oninput="renderDictionary()" style="width: 170px; padding: 5px 9px; font-size: 12px;" />
+          </div>
+          <div class="row">
+            <input id="newDictWrong" placeholder="오인식 (예: 우타)" style="flex: 1; padding: 6px 9px;" />
+            <span>→</span>
+            <input id="newDictCorrect" placeholder="정답 (예: 오타)" style="flex: 1; padding: 6px 9px;" />
+            <select id="newDictMode" style="width: 120px; padding: 6px 8px;">
+              <option value="jamo_fuzzy">자모 유사도</option>
+              <option value="exact">정확 일치</option>
+              <option value="regex">정규식</option>
+            </select>
+            <button style="padding: 6px 12px;" onclick="addServerDictEntry()">추가</button>
+          </div>
+          <div class="scroll-box" id="dictList"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top: 16px;">
+      <h2>
+        <span>4. Living Persona (persona.md)</span>
         <button class="secondary" onclick="savePersona()">Persona 직접 저장</button>
       </h2>
       <textarea id="personaEditor" style="min-height: 220px; font-family: ui-monospace, monospace;"></textarea>
@@ -349,20 +423,21 @@ export function renderWebConsoleHtml(
       return res.json();
     }
 
+    let cachedDictEntries = [];
+    let cachedCandidates = [];
+
     async function refreshAll() {
       try {
-        const [health, snapshot, logs] = await Promise.all([
+        const [health, snapshot, logs, candRes, dictRes] = await Promise.all([
           api("/health"),
           api("/api/v1/snapshot"),
           api("/api/v1/logs?limit=25"),
+          api("/api/v1/correction-candidates?status=pending&limit=100"),
+          api("/api/v1/dictionary"),
         ]);
         document.getElementById("llmBadge").textContent =
           "LLM: " + health.llm_provider + (health.llm_configured ? " (ready)" : " (offline fallback)");
-        document.getElementById("stLogs").textContent = snapshot.stats.total_logs;
-        document.getElementById("stPending").textContent = snapshot.stats.pending_logs;
-        document.getElementById("stMem").textContent = snapshot.stats.total_memories;
-        document.getElementById("stCore").textContent = snapshot.stats.core_memories;
-        document.getElementById("stSynth").textContent = snapshot.stats.synthesis_count;
+        applyStats(snapshot.stats);
         document.getElementById("personaEditor").value = snapshot.persona_markdown;
 
         const listEl = document.getElementById("logList");
@@ -373,17 +448,209 @@ export function renderWebConsoleHtml(
           const badgeClass = item.synthesized ? "badge done" : "badge pending";
           const badgeText = item.synthesized ? "학습됨" : "대기중";
           div.innerHTML =
-            '<div class="meta">' +
+            '<div class="meta" style="display:flex;align-items:center;gap:6px;">' +
+            '<input type="checkbox" class="log-check" value="' + item.id + '" style="width:auto;" />' +
+            "<span>" +
             item.local_date + " " + item.local_time +
             " · " + item.platform + "/" + item.mode +
             (item.active_app ? " · " + escapeHtml(item.active_app) : "") +
-            ' <span class="' + badgeClass + '">' + badgeText + "</span></div>" +
+            ' <span class="' + badgeClass + '">' + badgeText + "</span></span></div>" +
             "<div>" + escapeHtml(item.edited_text || item.processed_text || item.raw_text) + "</div>";
           listEl.appendChild(div);
         }
+
+        cachedCandidates = candRes.candidates || [];
+        cachedDictEntries = dictRes.entries || [];
+        renderCandidates();
+        renderDictionary();
       } catch (err) {
         document.getElementById("captureStatus").textContent = "오류: " + err.message;
       }
+    }
+
+    function confidenceBadge(conf) {
+      if (conf === "high") return '<span class="badge done">확신 높음</span>';
+      if (conf === "low") return '<span class="badge danger">확인 필요</span>';
+      return '<span class="badge pending">긴가민가</span>';
+    }
+
+    function categoryBadge(cat) {
+      if (cat === "proper_noun") return '<span class="badge">고유명사</span>';
+      if (cat === "spacing_grammar") return '<span class="badge">문법/띄어쓰기</span>';
+      return '<span class="badge">오탈자</span>';
+    }
+
+    function renderCandidates() {
+      const box = document.getElementById("candidateList");
+      box.innerHTML = "";
+      if (!cachedCandidates.length) {
+        box.innerHTML = '<div class="sub">검수 대기 중인 오탈자 후보가 없습니다. 로그를 선택해 AI 분석을 실행해보세요.</div>';
+        return;
+      }
+      for (const c of cachedCandidates) {
+        const card = document.createElement("div");
+        card.className = "cand-card";
+        card.innerHTML =
+          '<div class="row" style="justify-content:space-between;">' +
+          '<label class="row" style="font-size:12px;">' +
+          '<input type="checkbox" class="cand-check" value="' + c.id + '" style="width:auto;" />' +
+          confidenceBadge(c.confidence) +
+          categoryBadge(c.category) +
+          '<span class="badge">' + c.occurrence_count + '회</span>' +
+          "</label>" +
+          '<span class="sub">' + (c.reason ? escapeHtml(c.reason) : "") + "</span>" +
+          "</div>" +
+          '<div class="cand-inputs">' +
+          '<input id="cw-' + c.id + '" value="' + escapeHtml(c.wrong) + '" />' +
+          "<span>→</span>" +
+          '<input id="cc-' + c.id + '" value="' + escapeHtml(c.correct) + '" />' +
+          '<select id="cm-' + c.id + '">' +
+          '<option value="jamo_fuzzy"' + (c.suggested_mode === "jamo_fuzzy" ? " selected" : "") + ">자모 유사도</option>" +
+          '<option value="exact"' + (c.suggested_mode === "exact" ? " selected" : "") + ">정확 일치</option>" +
+          '<option value="regex"' + (c.suggested_mode === "regex" ? " selected" : "") + ">정규식</option>" +
+          "</select>" +
+          '<button class="green" style="padding:7px 10px;" onclick="resolveCandidate(' + c.id + ', \'approve\')">승인</button>' +
+          '<button class="secondary" style="padding:7px 10px;" onclick="resolveCandidate(' + c.id + ', \'ignore\')">무시</button>' +
+          "</div>" +
+          (c.sample_before
+            ? '<div class="sub" style="font-size:11.5px;">예문: ' + escapeHtml(c.sample_before) +
+              (c.sample_after && c.sample_after !== c.sample_before ? " → " + escapeHtml(c.sample_after) : "") +
+              "</div>"
+            : "");
+        box.appendChild(card);
+      }
+    }
+
+    function renderDictionary() {
+      const box = document.getElementById("dictList");
+      const q = (document.getElementById("dictSearch")?.value || "").trim().toLowerCase();
+      const rows = q
+        ? cachedDictEntries.filter((e) =>
+            e.wrong.toLowerCase().includes(q) ||
+            e.correct.toLowerCase().includes(q) ||
+            (e.notes || "").toLowerCase().includes(q)
+          )
+        : cachedDictEntries;
+      box.innerHTML = "";
+      if (!rows.length) {
+        box.innerHTML = '<div class="sub">등록된 교정 규칙이 없습니다.</div>';
+        return;
+      }
+      for (const e of rows) {
+        const div = document.createElement("div");
+        div.className = "log-item";
+        div.style.display = "flex";
+        div.style.justifyContent = "space-between";
+        div.style.alignItems = "center";
+        div.style.gap = "8px";
+        div.style.opacity = e.enabled ? "1" : "0.55";
+        div.innerHTML =
+          '<div style="min-width:0;flex:1;">' +
+          '<div><strong>' + escapeHtml(e.wrong) + '</strong> → <strong>' + escapeHtml(e.correct) + '</strong> ' +
+          '<span class="badge">' + escapeHtml(e.match_mode) + '</span> ' +
+          '<span class="badge">' + escapeHtml(e.source) + '</span>' +
+          (e.hit_count > 0 ? ' <span class="badge done">' + e.hit_count + '회 적용</span>' : "") +
+          "</div>" +
+          (e.notes ? '<div class="sub" style="font-size:11.5px;">' + escapeHtml(e.notes) + "</div>" : "") +
+          "</div>" +
+          '<div class="row">' +
+          '<button class="secondary" style="padding:4px 8px;font-size:11.5px;" onclick="toggleServerDict(\'' + escapeHtml(e.id) + '\',' + (!e.enabled) + ')">' + (e.enabled ? "끄기" : "켜기") + "</button>" +
+          '<button class="secondary" style="padding:4px 8px;font-size:11.5px;" onclick="deleteServerDict(\'' + escapeHtml(e.id) + '\')">삭제</button>' +
+          "</div>";
+        box.appendChild(div);
+      }
+    }
+
+    async function analyzeSelectedLogs() {
+      const ids = Array.from(document.querySelectorAll(".log-check:checked")).map((el) => Number(el.value));
+      if (!ids.length) {
+        document.getElementById("dictStatus").textContent = "먼저 로그를 체크해 주세요.";
+        return;
+      }
+      await runSpellcheckAnalyze({ log_ids: ids });
+    }
+
+    async function analyzeUnanalyzedLogs() {
+      await runSpellcheckAnalyze({ limit: 15 });
+    }
+
+    async function runSpellcheckAnalyze(payload) {
+      const status = document.getElementById("dictStatus");
+      status.textContent = "Gemini로 오탈자 분석 중...";
+      try {
+        const res = await api("/api/v1/correction-candidates/analyze", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+        status.textContent = "분석 완료 (" + res.analyzed_logs + "건, 신규 후보 " + res.queued_candidates + "개 · " + res.model + ")";
+        await refreshAll();
+      } catch (err) {
+        status.textContent = "분석 실패: " + err.message;
+      }
+    }
+
+    async function resolveCandidate(id, action) {
+      const status = document.getElementById("dictStatus");
+      try {
+        const payload = { action };
+        if (action === "approve") {
+          payload.wrong = document.getElementById("cw-" + id).value;
+          payload.correct = document.getElementById("cc-" + id).value;
+          payload.match_mode = document.getElementById("cm-" + id).value;
+        }
+        await api("/api/v1/correction-candidates/" + id + "/resolve", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+        status.textContent = action === "approve" ? "교정 사전에 반영했습니다." : "후보를 무시 처리했습니다.";
+        await refreshAll();
+      } catch (err) {
+        status.textContent = "처리 실패: " + err.message;
+      }
+    }
+
+    async function bulkResolveCandidates(action) {
+      const ids = Array.from(document.querySelectorAll(".cand-check:checked")).map((el) => Number(el.value));
+      if (!ids.length) return;
+      const status = document.getElementById("dictStatus");
+      try {
+        const res = await api("/api/v1/correction-candidates/bulk-resolve", {
+          method: "POST",
+          body: JSON.stringify({ ids, action }),
+        });
+        status.textContent = res.resolved + "건 일괄 " + (action === "approve" ? "승인" : "무시") + " 완료";
+        await refreshAll();
+      } catch (err) {
+        status.textContent = "일괄 처리 실패: " + err.message;
+      }
+    }
+
+    async function addServerDictEntry() {
+      const wrong = document.getElementById("newDictWrong").value.trim();
+      const correct = document.getElementById("newDictCorrect").value.trim();
+      const match_mode = document.getElementById("newDictMode").value;
+      if (!wrong || !correct) return;
+      await api("/api/v1/dictionary", {
+        method: "POST",
+        body: JSON.stringify({ wrong, correct, match_mode, source: "manual" }),
+      });
+      document.getElementById("newDictWrong").value = "";
+      document.getElementById("newDictCorrect").value = "";
+      document.getElementById("dictStatus").textContent = "사전 규칙 추가됨";
+      await refreshAll();
+    }
+
+    async function toggleServerDict(id, enabled) {
+      await api("/api/v1/dictionary/" + encodeURIComponent(id), {
+        method: "PUT",
+        body: JSON.stringify({ enabled }),
+      });
+      await refreshAll();
+    }
+
+    async function deleteServerDict(id) {
+      await api("/api/v1/dictionary/" + encodeURIComponent(id), { method: "DELETE" });
+      await refreshAll();
     }
 
     function escapeHtml(s) {
@@ -430,6 +697,12 @@ export function renderWebConsoleHtml(
       document.getElementById("stMem").textContent = stats.total_memories;
       document.getElementById("stCore").textContent = stats.core_memories;
       document.getElementById("stSynth").textContent = stats.synthesis_count;
+      if (typeof stats.pending_candidates === "number") {
+        document.getElementById("stPendingCandidates").textContent = stats.pending_candidates;
+      }
+      if (typeof stats.dictionary_count === "number") {
+        document.getElementById("stDictCount").textContent = stats.dictionary_count;
+      }
     }
 
     function applyProgress(p) {

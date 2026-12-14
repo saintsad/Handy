@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Handy Digital Self</string>
+    <string name="ime_name">Handy 음성 키보드</string>
+    <string name="ime_subtype_ko">한국어 음성 (Digital Self)</string>
+</resources>

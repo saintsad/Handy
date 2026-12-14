@@ -37,7 +37,11 @@ describe("digital-self-server API", () => {
 
     const uiRes = await handler(new Request("http://localhost/"));
     expect(uiRes.status).toBe(200);
-    expect(await uiRes.text()).toContain("Sovereign Digital Self");
+    const uiHtml = await uiRes.text();
+    expect(uiHtml).toContain("Sovereign Digital Self");
+    const scriptMatch = uiHtml.match(/<script>([\s\S]*)<\/script>/);
+    expect(scriptMatch).toBeTruthy();
+    expect(() => new Function(scriptMatch![1])).not.toThrow();
 
     const healthRes = await handler(new Request("http://localhost/health"));
     expect(healthRes.status).toBe(200);

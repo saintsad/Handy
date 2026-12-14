@@ -496,7 +496,7 @@ export function renderWebConsoleHtml(
           '<input type="checkbox" class="cand-check" value="' + c.id + '" style="width:auto;" />' +
           confidenceBadge(c.confidence) +
           categoryBadge(c.category) +
-          '<span class="badge">' + c.occurrence_count + '회</span>' +
+          '<span class="badge">' + c.occurrence_count + "회</span>" +
           "</label>" +
           '<span class="sub">' + (c.reason ? escapeHtml(c.reason) : "") + "</span>" +
           "</div>" +
@@ -509,14 +509,16 @@ export function renderWebConsoleHtml(
           '<option value="exact"' + (c.suggested_mode === "exact" ? " selected" : "") + ">정확 일치</option>" +
           '<option value="regex"' + (c.suggested_mode === "regex" ? " selected" : "") + ">정규식</option>" +
           "</select>" +
-          '<button class="green" style="padding:7px 10px;" onclick="resolveCandidate(' + c.id + ', \'approve\')">승인</button>' +
-          '<button class="secondary" style="padding:7px 10px;" onclick="resolveCandidate(' + c.id + ', \'ignore\')">무시</button>' +
+          '<button type="button" class="green cand-approve-btn" style="padding:7px 10px;">승인</button>' +
+          '<button type="button" class="secondary cand-ignore-btn" style="padding:7px 10px;">무시</button>' +
           "</div>" +
           (c.sample_before
             ? '<div class="sub" style="font-size:11.5px;">예문: ' + escapeHtml(c.sample_before) +
               (c.sample_after && c.sample_after !== c.sample_before ? " → " + escapeHtml(c.sample_after) : "") +
               "</div>"
             : "");
+        card.querySelector(".cand-approve-btn").onclick = () => resolveCandidate(c.id, "approve");
+        card.querySelector(".cand-ignore-btn").onclick = () => resolveCandidate(c.id, "ignore");
         box.appendChild(card);
       }
     }
@@ -546,17 +548,19 @@ export function renderWebConsoleHtml(
         div.style.opacity = e.enabled ? "1" : "0.55";
         div.innerHTML =
           '<div style="min-width:0;flex:1;">' +
-          '<div><strong>' + escapeHtml(e.wrong) + '</strong> → <strong>' + escapeHtml(e.correct) + '</strong> ' +
-          '<span class="badge">' + escapeHtml(e.match_mode) + '</span> ' +
-          '<span class="badge">' + escapeHtml(e.source) + '</span>' +
-          (e.hit_count > 0 ? ' <span class="badge done">' + e.hit_count + '회 적용</span>' : "") +
+          "<div><strong>" + escapeHtml(e.wrong) + "</strong> → <strong>" + escapeHtml(e.correct) + "</strong> " +
+          '<span class="badge">' + escapeHtml(e.match_mode) + "</span> " +
+          '<span class="badge">' + escapeHtml(e.source) + "</span>" +
+          (e.hit_count > 0 ? ' <span class="badge done">' + e.hit_count + "회 적용</span>" : "") +
           "</div>" +
           (e.notes ? '<div class="sub" style="font-size:11.5px;">' + escapeHtml(e.notes) + "</div>" : "") +
           "</div>" +
           '<div class="row">' +
-          '<button class="secondary" style="padding:4px 8px;font-size:11.5px;" onclick="toggleServerDict(\'' + escapeHtml(e.id) + '\',' + (!e.enabled) + ')">' + (e.enabled ? "끄기" : "켜기") + "</button>" +
-          '<button class="secondary" style="padding:4px 8px;font-size:11.5px;" onclick="deleteServerDict(\'' + escapeHtml(e.id) + '\')">삭제</button>' +
+          '<button type="button" class="secondary dict-toggle-btn" style="padding:4px 8px;font-size:11.5px;">' + (e.enabled ? "끄기" : "켜기") + "</button>" +
+          '<button type="button" class="secondary dict-del-btn" style="padding:4px 8px;font-size:11.5px;">삭제</button>' +
           "</div>";
+        div.querySelector(".dict-toggle-btn").onclick = () => toggleServerDict(e.id, !e.enabled);
+        div.querySelector(".dict-del-btn").onclick = () => deleteServerDict(e.id);
         box.appendChild(div);
       }
     }

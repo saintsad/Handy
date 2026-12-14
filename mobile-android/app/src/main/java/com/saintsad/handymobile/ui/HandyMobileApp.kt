@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.provider.Settings
-import android.speech.tts.TextToSpeech
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -70,6 +69,7 @@ import com.saintsad.handymobile.data.LocalVoiceDb
 import com.saintsad.handymobile.data.LocalVoiceLog
 import com.saintsad.handymobile.data.PrefsStore
 import com.saintsad.handymobile.network.DigitalSelfApiClient
+import com.saintsad.handymobile.speech.JarvisTtsHelper
 import com.saintsad.handymobile.speech.SpeechCaptureHelper
 import com.saintsad.handymobile.sync.SyncCoordinator
 import kotlinx.coroutines.launch
@@ -114,29 +114,33 @@ fun HandyMobileApp() {
         unsyncedCount = db.unsyncedCount()
     }
 
-    // Text-to-Speech for Jarvis responses
-    var ttsReady by remember { mutableStateOf(false) }
-    val tts = remember {
-        var instance: TextToSpeech? = null
-        instance = TextToSpeech(context) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                instance?.language = Locale.KOREAN
-                ttsReady = true
+    // Text-to-Speech for Jarvis responses (zero-cost on-device engine)
+    var isTtsSpeaking by remember { mutableStateOf(false) }
+    var ttsStatusMsg by remember { mutableStateOf("") }
+    val ttsHelper = remember {
+        JarvisTtsHelper(
+            context = context,
+            onReadyChanged = { ready ->
+                if (ready) ttsStatusMsg = ""
+            },
+            onSpeakingChanged = { speaking ->
+                isTtsSpeaking = speaking
+            },
+            onStatusMessage = { msg ->
+                ttsStatusMsg = msg
             }
-        }
-        instance
+        )
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            tts.stop()
-            tts.shutdown()
+            ttsHelper.shutdown()
         }
     }
 
     fun speakOut(text: String) {
-        if (!ttsReady || text.isBlank()) return
-        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis-${System.currentTimeMillis()}")
+        if (text.isBlank()) return
+        ttsHelper.speak(text)
     }
 
     Scaffold(
@@ -238,7 +242,10 @@ fun HandyMobileApp() {
                     prefs = prefs,
                     hasAudioPermission = hasAudioPermission,
                     onRequestPermission = { permissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                    isTtsSpeaking = isTtsSpeaking,
+                    ttsStatusMsg = ttsStatusMsg,
                     onSpeakText = { speakOut(it) },
+                    onStopSpeaking = { ttsHelper.stop() },
                     onMemorySaved = { reloadLocalLogs() }
                 )
 
@@ -470,7 +477,10 @@ private fun JarvisTab(
     prefs: PrefsStore,
     hasAudioPermission: Boolean,
     onRequestPermission: () -> Unit,
+    isTtsSpeaking: Boolean,
+    ttsStatusMsg: String,
     onSpeakText: (String) -> Unit,
+    onStopSpeaking: () -> Unit,
     onMemorySaved: () -> Unit
 ) {
     val context = LocalContext.current
@@ -581,6 +591,20 @@ private fun JarvisTab(
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
+                if (isTtsSpeaking) {
+                    OutlinedButton(
+                        onClick = onStopSpeaking,
+                        modifier = Modifier.padding(end = 6.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Stop,
+                            contentDescription = "읽기 멈춤",
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                        Spacer(Modifier.padding(2.dp))
+                        Text("멈춤", fontSize = 11.sp)
+                    }
+                }
                 Text("음성읽기", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.padding(2.dp))
                 Switch(
@@ -588,9 +612,18 @@ private fun JarvisTab(
                     onCheckedChange = {
                         autoTts = it
                         prefs.autoSpeakJarvis = it
+                        if (!it) onStopSpeaking()
                     }
                 )
             }
+        }
+        if (ttsStatusMsg.isNotBlank()) {
+            Text(
+                text = ttsStatusMsg,
+                fontSize = 11.5.sp,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(top = 4.dp)
+            )
         }
 
         Spacer(Modifier.height(6.dp))
@@ -637,10 +670,15 @@ private fun JarvisTab(
                                         fontSize = 11.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    IconButton(onClick = { onSpeakText(msg.text) }) {
+                                    IconButton(
+                                        onClick = {
+                                            if (isTtsSpeaking) onStopSpeaking() else onSpeakText(msg.text)
+                                        }
+                                    ) {
                                         Icon(
-                                            Icons.AutoMirrored.Filled.VolumeUp,
-                                            contentDescription = "읽어주기",
+                                            if (isTtsSpeaking) Icons.Default.Stop
+                                            else Icons.AutoMirrored.Filled.VolumeUp,
+                                            contentDescription = if (isTtsSpeaking) "멈춤" else "읽어주기",
                                             tint = MaterialTheme.colorScheme.secondary
                                         )
                                     }
@@ -669,6 +707,7 @@ private fun JarvisTab(
                     } else if (isListening) {
                         speechHelper.stop()
                     } else {
+                        onStopSpeaking()
                         speechHelper.start()
                     }
                 }

@@ -20,6 +20,7 @@ import com.saintsad.handymobile.R
 import com.saintsad.handymobile.data.LocalVoiceDb
 import com.saintsad.handymobile.data.PrefsStore
 import com.saintsad.handymobile.network.DigitalSelfApiClient
+import com.saintsad.handymobile.speech.JarvisTtsHelper
 import com.saintsad.handymobile.speech.SpeechCaptureHelper
 import com.saintsad.handymobile.sync.SyncCoordinator
 import kotlinx.coroutines.CoroutineScope
@@ -35,6 +36,7 @@ class HandyVoiceImeService : InputMethodService() {
     private lateinit var prefs: PrefsStore
     private lateinit var db: LocalVoiceDb
     private lateinit var speechHelper: SpeechCaptureHelper
+    private lateinit var ttsHelper: JarvisTtsHelper
 
     private var txtStatus: TextView? = null
     private var txtQueue: TextView? = null
@@ -55,6 +57,7 @@ class HandyVoiceImeService : InputMethodService() {
         super.onCreate()
         prefs = PrefsStore(this)
         db = LocalVoiceDb(this)
+        ttsHelper = JarvisTtsHelper(context = this)
         speechHelper = SpeechCaptureHelper(
             context = this,
             useForegroundService = true,
@@ -197,6 +200,7 @@ class HandyVoiceImeService : InputMethodService() {
 
     override fun onDestroy() {
         stopBackspaceRepeat()
+        ttsHelper.shutdown()
         speechHelper.destroyRecognizer()
         serviceScope.cancel()
         super.onDestroy()
@@ -284,6 +288,9 @@ class HandyVoiceImeService : InputMethodService() {
                     if (answer.isNotBlank()) {
                         currentInputConnection?.commitText(answer, 1)
                         txtStatus?.text = "자비스 답변 입력 완료"
+                        if (prefs.autoSpeakJarvis) {
+                            ttsHelper.speak(answer)
+                        }
                     } else {
                         txtStatus?.text = "자비스 응답이 비어 있습니다."
                     }
@@ -372,6 +379,7 @@ class HandyVoiceImeService : InputMethodService() {
                         holdStartedAtMs = System.currentTimeMillis()
                         activeHoldPointer = true
                         if (!speechHelper.isListening()) {
+                            ttsHelper.stop()
                             speechHelper.start(keepListeningUntilStopped = true)
                         }
                         true
@@ -405,6 +413,7 @@ class HandyVoiceImeService : InputMethodService() {
                 if (speechHelper.isListening()) {
                     speechHelper.stop()
                 } else {
+                    ttsHelper.stop()
                     speechHelper.start()
                 }
             }

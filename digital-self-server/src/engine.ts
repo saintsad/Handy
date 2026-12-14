@@ -139,6 +139,7 @@ export type ProgressListener = (snapshot: ProgressSnapshot) => void;
 export class DigitalSelfEngine {
   private progress: SynthesisProgress;
   private readonly listeners = new Set<ProgressListener>();
+  private autoSpellcheckRunning = false;
 
   constructor(
     public readonly store: DigitalSelfStore,
@@ -227,6 +228,22 @@ export class DigitalSelfEngine {
       this.emitProgress({
         last_message: `새 로그 ${inserted}건이 수집되었습니다.`,
       });
+      const spellCfg = this.store.getSpellcheckSettings();
+      if (
+        spellCfg.auto_collect_enabled &&
+        this.llm.isConfigured() &&
+        !this.autoSpellcheckRunning &&
+        spellCfg.unanalyzed_logs >= spellCfg.auto_collect_every
+      ) {
+        this.autoSpellcheckRunning = true;
+        void this.analyzeLogsForCorrections({ limit: spellCfg.auto_collect_every })
+          .catch((err) => {
+            console.error("[spellcheck-auto-collect] background run failed:", err);
+          })
+          .finally(() => {
+            this.autoSpellcheckRunning = false;
+          });
+      }
     }
 
     return {

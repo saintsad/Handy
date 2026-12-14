@@ -284,6 +284,11 @@ export class DigitalSelfStore {
       );
 
       CREATE INDEX IF NOT EXISTS idx_correction_candidates_status ON correction_candidates(status, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS server_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
     `);
 
     const cols = this.db.prepare("PRAGMA table_info(voice_logs)").all() as Array<{ name: string }>;
@@ -1323,5 +1328,60 @@ export class DigitalSelfStore {
     this.db
       .prepare(`UPDATE voice_logs SET spellcheck_analyzed = 1 WHERE id IN (${placeholders})`)
       .run(...validIds);
+  }
+
+  public countUnanalyzedLogsForSpellcheck(): number {
+    const row = this.db
+      .prepare("SELECT COUNT(*) AS cnt FROM voice_logs WHERE COALESCE(spellcheck_analyzed, 0) = 0")
+      .get() as { cnt: number };
+    return row.cnt;
+  }
+
+  private getSetting(key: string): string | null {
+    const row = this.db
+      .prepare("SELECT value FROM server_settings WHERE key = ?1")
+      .get(key) as { value: string } | null;
+    return row ? row.value : null;
+  }
+
+  private setSetting(key: string, value: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO server_settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+      )
+      .run(key, value);
+  }
+
+  public getSpellcheckSettings(): {
+    auto_collect_enabled: boolean;
+    auto_collect_every: number;
+    unanalyzed_logs: number;
+  } {
+    const enabledRaw = this.getSetting("auto_spellcheck_collect");
+    const everyRaw = Number(this.getSetting("auto_spellcheck_every") || "10");
+    return {
+      auto_collect_enabled: enabledRaw !== "false",
+      auto_collect_every: Number.isFinite(everyRaw) ? Math.max(3, Math.min(50, Math.floor(everyRaw))) : 10,
+      unanalyzed_logs: this.countUnanalyzedLogsForSpellcheck(),
+    };
+  }
+
+  public setSpellcheckSettings(patch: {
+    auto_collect_enabled?: boolean;
+    auto_collect_every?: number;
+  }): {
+    auto_collect_enabled: boolean;
+    auto_collect_every: number;
+    unanalyzed_logs: number;
+  } {
+    if (patch.auto_collect_enabled !== undefined) {
+      this.setSetting("auto_spellcheck_collect", patch.auto_collect_enabled ? "true" : "false");
+    }
+    if (patch.auto_collect_every !== undefined && Number.isFinite(patch.auto_collect_every)) {
+      const clamped = Math.max(3, Math.min(50, Math.floor(patch.auto_collect_every)));
+      this.setSetting("auto_spellcheck_every", String(clamped));
+    }
+    return this.getSpellcheckSettings();
   }
 }

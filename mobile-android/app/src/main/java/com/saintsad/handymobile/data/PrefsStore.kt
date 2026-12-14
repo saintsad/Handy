@@ -41,6 +41,14 @@ class PrefsStore(context: Context) {
         get() = prefs.getString(KEY_CACHED_PERSONA, "") ?: ""
         set(value) = prefs.edit().putString(KEY_CACHED_PERSONA, value).apply()
 
+    var cachedDictionaryJson: String
+        get() = prefs.getString(KEY_CACHED_DICTIONARY, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_CACHED_DICTIONARY, value).apply()
+
+    var dictionarySyncedAtMs: Long
+        get() = prefs.getLong(KEY_DICTIONARY_SYNCED_AT, 0L)
+        set(value) = prefs.edit().putLong(KEY_DICTIONARY_SYNCED_AT, value).apply()
+
     private fun defaultDeviceId(): String {
         val model = (Build.MODEL ?: "android").lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
         return "android-${model.ifEmpty { "device" }}"
@@ -56,5 +64,7 @@ class PrefsStore(context: Context) {
         private const val KEY_USE_SERVER_STT = "use_server_stt"
         private const val KEY_IME_HOLD_TO_SPEAK = "ime_hold_to_speak"
         private const val KEY_CACHED_PERSONA = "cached_persona"
+        private const val KEY_CACHED_DICTIONARY = "cached_dictionary_json"
+        private const val KEY_DICTIONARY_SYNCED_AT = "dictionary_synced_at_ms"
     }
 }

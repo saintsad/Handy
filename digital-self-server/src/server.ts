@@ -388,6 +388,23 @@ export function createApp(config: ServerConfig) {
         return jsonResponse({ ok: true, id });
       }
 
+      if (req.method === "GET" && path === "/api/v1/spellcheck-settings") {
+        return jsonResponse(store.getSpellcheckSettings());
+      }
+
+      if (req.method === "PUT" && path === "/api/v1/spellcheck-settings") {
+        const body = await readJsonBody<{
+          auto_collect_enabled?: boolean;
+          auto_collect_every?: number;
+        }>(req);
+        return jsonResponse(
+          store.setSpellcheckSettings({
+            auto_collect_enabled: body.auto_collect_enabled,
+            auto_collect_every: body.auto_collect_every,
+          })
+        );
+      }
+
       if (req.method === "GET" && path === "/api/v1/correction-candidates") {
         const statusParam = (url.searchParams.get("status") || "pending") as CandidateStatus | "all";
         const limit = Number(url.searchParams.get("limit") || 100);

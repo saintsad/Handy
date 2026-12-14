@@ -65,6 +65,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.saintsad.handymobile.data.CorrectionDictionary
 import com.saintsad.handymobile.data.LocalVoiceDb
 import com.saintsad.handymobile.data.LocalVoiceLog
 import com.saintsad.handymobile.data.PrefsStore
@@ -187,12 +188,14 @@ fun HandyMobileApp() {
                     hasAudioPermission = hasAudioPermission,
                     onRequestPermission = { permissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
                     onSaveThought = { text, durationMs ->
+                        val corrected = CorrectionDictionary.applyFromPrefs(prefs, text)
                         db.insertLog(
                             deviceId = prefs.deviceId,
                             mode = "thought_capture",
                             rawText = text,
                             activeApp = context.packageName,
-                            audioDurationMs = durationMs
+                            audioDurationMs = durationMs,
+                            editedText = if (corrected != text) corrected else null
                         )
                         reloadLocalLogs()
                         statusBanner = "로컬에 저장되었습니다."
@@ -217,15 +220,19 @@ fun HandyMobileApp() {
                             statusBanner = "서버로 업로드 중..."
                             runCatching {
                                 val syncRes = SyncCoordinator.syncPendingLogs(context)
+                                val dictCount = runCatching {
+                                    SyncCoordinator.syncDictionary(context, force = true)
+                                }.getOrDefault(-1)
+                                val dictSuffix = if (dictCount >= 0) " · 사전 ${dictCount}개 동기화" else ""
                                 if (andSynthesize) {
                                     val synthRes = DigitalSelfApiClient.startSynthesis(
                                         prefs.serverUrl,
                                         prefs.apiToken,
                                         drainAll = true
                                     )
-                                    "업로드 ${syncRes.uploaded}건 완료 · 서버 통합 학습 시작 (대기 ${synthRes.remainingPending}건)"
+                                    "업로드 ${syncRes.uploaded}건 완료$dictSuffix · 서버 통합 학습 시작 (대기 ${synthRes.remainingPending}건)"
                                 } else {
-                                    "업로드 완료: 신규 ${syncRes.uploaded}건 (중복 ${syncRes.duplicates}건)"
+                                    "업로드 완료: 신규 ${syncRes.uploaded}건 (중복 ${syncRes.duplicates}건)$dictSuffix"
                                 }
                             }.onSuccess { msg ->
                                 reloadLocalLogs()
@@ -757,10 +764,14 @@ private fun SettingsTab(
     var imeHoldToSpeak by remember { mutableStateOf(prefs.imeHoldToSpeak) }
     var statusMsg by remember { mutableStateOf("") }
     var cachedPersona by remember { mutableStateOf(prefs.cachedPersonaMarkdown) }
+    var dictRuleCount by remember {
+        mutableStateOf(CorrectionDictionary.parseRules(prefs.cachedDictionaryJson).size)
+    }
     var testField by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
         cachedPersona = prefs.cachedPersonaMarkdown
+        dictRuleCount = CorrectionDictionary.parseRules(prefs.cachedDictionaryJson).size
     }
 
     Column(
@@ -944,6 +955,26 @@ private fun SettingsTab(
                         Text("연결 테스트")
                     }
                 }
+                OutlinedButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        prefs.serverUrl = urlDraft
+                        prefs.apiToken = tokenDraft
+                        scope.launch {
+                            runCatching {
+                                SyncCoordinator.syncDictionary(context, force = true)
+                            }.onSuccess { count ->
+                                dictRuleCount = count
+                                statusMsg = "교정 사전 동기화 완료 (${count}개 규칙)"
+                            }.onFailure { err ->
+                                statusMsg = "교정 사전 동기화 실패: ${err.message}"
+                            }
+                        }
+                    }
+                ) {
+                    Text("서버 교정 사전 동기화 (현재 ${dictRuleCount}개 규칙)")
+                }
+
                 OutlinedButton(
                     modifier = Modifier.fillMaxWidth(),
                     onClick = {

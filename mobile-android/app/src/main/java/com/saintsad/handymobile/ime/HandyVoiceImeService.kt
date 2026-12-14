@@ -17,6 +17,7 @@ import android.widget.CheckBox
 import android.widget.ImageView
 import android.widget.TextView
 import com.saintsad.handymobile.R
+import com.saintsad.handymobile.data.CorrectionDictionary
 import com.saintsad.handymobile.data.LocalVoiceDb
 import com.saintsad.handymobile.data.PrefsStore
 import com.saintsad.handymobile.network.DigitalSelfApiClient
@@ -172,6 +173,9 @@ class HandyVoiceImeService : InputMethodService() {
         if (isPasswordField(info)) {
             txtStatus?.text = "비밀번호 입력창에서는 디지털 자아에 기록되지 않습니다."
         }
+        serviceScope.launch {
+            runCatching { SyncCoordinator.syncDictionary(applicationContext, force = false) }
+        }
     }
 
     private fun syncHoldCheckbox() {
@@ -301,7 +305,8 @@ class HandyVoiceImeService : InputMethodService() {
             return
         }
 
-        currentInputConnection?.commitText("$text ", 1)
+        val correctedText = CorrectionDictionary.applyFromPrefs(prefs, text)
+        currentInputConnection?.commitText("$correctedText ", 1)
 
         if (isPassword) {
             txtStatus?.text = "입력 완료 (보안 필드로 기록 제외됨)"
@@ -314,10 +319,15 @@ class HandyVoiceImeService : InputMethodService() {
             mode = "dictation",
             rawText = text,
             activeApp = activePkg,
-            audioDurationMs = durationMs
+            audioDurationMs = durationMs,
+            editedText = if (correctedText != text) correctedText else null
         )
         refreshQueueLabel()
-        txtStatus?.text = "입력 및 저장: $text"
+        txtStatus?.text = if (correctedText != text) {
+            "교정 입력: $correctedText"
+        } else {
+            "입력 및 저장: $correctedText"
+        }
 
         if (prefs.autoSyncAfterCapture) {
             serviceScope.launch {

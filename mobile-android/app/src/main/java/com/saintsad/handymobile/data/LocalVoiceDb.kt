@@ -55,11 +55,13 @@ class LocalVoiceDb(context: Context) :
         rawText: String,
         activeApp: String?,
         language: String = "ko",
-        audioDurationMs: Long = 0L
+        audioDurationMs: Long = 0L,
+        editedText: String? = null
     ): LocalVoiceLog? {
         val cleaned = rawText.trim()
         if (cleaned.isEmpty()) return null
 
+        val cleanedEdited = editedText?.trim()?.takeIf { it.isNotEmpty() && it != cleaned }
         val nowSec = System.currentTimeMillis() / 1000L
         val uuid = UUID.randomUUID().toString()
         val devName = Build.MODEL ?: "Android"
@@ -71,7 +73,7 @@ class LocalVoiceDb(context: Context) :
             put("timestamp", nowSec)
             put("mode", mode)
             put("raw_text", cleaned)
-            putNull("edited_text")
+            if (cleanedEdited == null) putNull("edited_text") else put("edited_text", cleanedEdited)
             put("language", language)
             if (activeApp.isNullOrBlank()) putNull("active_app") else put("active_app", activeApp)
             put("audio_duration_ms", audioDurationMs)
@@ -89,7 +91,7 @@ class LocalVoiceDb(context: Context) :
             timestamp = nowSec,
             mode = mode,
             rawText = cleaned,
-            editedText = null,
+            editedText = cleanedEdited,
             language = language,
             activeApp = activeApp,
             audioDurationMs = audioDurationMs,

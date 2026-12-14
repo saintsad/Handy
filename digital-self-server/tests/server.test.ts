@@ -426,5 +426,30 @@ describe("digital-self-server API", () => {
     };
     expect(analyzeJson.analyzed_logs).toBe(1);
     expect(analyzeJson.queued_candidates).toBe(1);
+
+    // 7. Spellcheck auto-collect settings persist via GET/PUT
+    const spellGet = await handler(new Request("http://localhost/api/v1/spellcheck-settings"));
+    expect(spellGet.status).toBe(200);
+    const spellGetJson = (await spellGet.json()) as {
+      auto_collect_enabled: boolean;
+      auto_collect_every: number;
+    };
+    expect(spellGetJson.auto_collect_enabled).toBe(true);
+    expect(spellGetJson.auto_collect_every).toBe(10);
+
+    const spellPut = await handler(
+      new Request("http://localhost/api/v1/spellcheck-settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ auto_collect_enabled: false, auto_collect_every: 5 }),
+      })
+    );
+    expect(spellPut.status).toBe(200);
+    const spellPutJson = (await spellPut.json()) as {
+      auto_collect_enabled: boolean;
+      auto_collect_every: number;
+    };
+    expect(spellPutJson.auto_collect_enabled).toBe(false);
+    expect(spellPutJson.auto_collect_every).toBe(5);
   });
 });

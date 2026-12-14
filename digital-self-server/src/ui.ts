@@ -343,8 +343,22 @@ export function renderWebConsoleHtml(
         <span>3. 오탈자 AI 검수 대기열 & 통합 교정 사전 (Safe Human-in-the-Loop)</span>
         <span class="status" id="dictStatus"></span>
       </h2>
-      <div class="sub">
-        Gemini가 로그에서 추출한 오탈자/고유명사 후보를 여기서 빠르게 승인·수정·무시하세요. 승인된 규칙은 연결된 모든 Handy2 앱으로 동기화됩니다.
+      <div class="row" style="justify-content: space-between;">
+        <div class="sub">
+          Gemini가 로그에서 추출한 오탈자/고유명사 후보를 여기서 빠르게 승인·수정·무시하세요. 승인된 규칙은 연결된 모든 Handy2 앱으로 동기화됩니다.
+        </div>
+        <div class="row" style="font-size: 12px;">
+          <label class="row" style="gap: 5px; cursor: pointer;">
+            <input type="checkbox" id="autoCollectCheck" style="width: auto;" onchange="saveSpellcheckSettings()" />
+            <span>자동 후보 수집</span>
+          </label>
+          <select id="autoCollectEvery" style="width: 96px; padding: 4px 8px; font-size: 12px;" onchange="saveSpellcheckSettings()">
+            <option value="5">5건마다</option>
+            <option value="10">10건마다</option>
+            <option value="20">20건마다</option>
+          </select>
+          <span class="badge" id="unanalyzedBadge">미분석 -건</span>
+        </div>
       </div>
       <div class="grid">
         <div style="display: flex; flex-direction: column; gap: 10px;">
@@ -428,17 +442,21 @@ export function renderWebConsoleHtml(
 
     async function refreshAll() {
       try {
-        const [health, snapshot, logs, candRes, dictRes] = await Promise.all([
+        const [health, snapshot, logs, candRes, dictRes, spellCfg] = await Promise.all([
           api("/health"),
           api("/api/v1/snapshot"),
           api("/api/v1/logs?limit=25"),
           api("/api/v1/correction-candidates?status=pending&limit=100"),
           api("/api/v1/dictionary"),
+          api("/api/v1/spellcheck-settings"),
         ]);
         document.getElementById("llmBadge").textContent =
           "LLM: " + health.llm_provider + (health.llm_configured ? " (ready)" : " (offline fallback)");
         applyStats(snapshot.stats);
         document.getElementById("personaEditor").value = snapshot.persona_markdown;
+        document.getElementById("autoCollectCheck").checked = Boolean(spellCfg.auto_collect_enabled);
+        document.getElementById("autoCollectEvery").value = String(spellCfg.auto_collect_every || 10);
+        document.getElementById("unanalyzedBadge").textContent = "미분석 " + spellCfg.unanalyzed_logs + "건";
 
         const listEl = document.getElementById("logList");
         listEl.innerHTML = "";
@@ -448,14 +466,18 @@ export function renderWebConsoleHtml(
           const badgeClass = item.synthesized ? "badge done" : "badge pending";
           const badgeText = item.synthesized ? "학습됨" : "대기중";
           div.innerHTML =
-            '<div class="meta" style="display:flex;align-items:center;gap:6px;">' +
+            '<div class="meta" style="display:flex;align-items:center;justify-content:space-between;gap:6px;">' +
+            '<span style="display:flex;align-items:center;gap:6px;min-width:0;">' +
             '<input type="checkbox" class="log-check" value="' + item.id + '" style="width:auto;" />' +
             "<span>" +
             item.local_date + " " + item.local_time +
             " · " + item.platform + "/" + item.mode +
             (item.active_app ? " · " + escapeHtml(item.active_app) : "") +
-            ' <span class="' + badgeClass + '">' + badgeText + "</span></span></div>" +
+            ' <span class="' + badgeClass + '">' + badgeText + "</span></span></span>" +
+            '<button type="button" class="secondary log-del-btn" style="padding:2px 7px;font-size:11px;">삭제</button>' +
+            "</div>" +
             "<div>" + escapeHtml(item.edited_text || item.processed_text || item.raw_text) + "</div>";
+          div.querySelector(".log-del-btn").onclick = () => deleteServerLog(item.id);
           listEl.appendChild(div);
         }
 
@@ -465,6 +487,32 @@ export function renderWebConsoleHtml(
         renderDictionary();
       } catch (err) {
         document.getElementById("captureStatus").textContent = "오류: " + err.message;
+      }
+    }
+
+    async function deleteServerLog(id) {
+      try {
+        await api("/api/v1/logs/" + id, { method: "DELETE" });
+        await refreshAll();
+      } catch (err) {
+        document.getElementById("captureStatus").textContent = "삭제 실패: " + err.message;
+      }
+    }
+
+    async function saveSpellcheckSettings() {
+      const enabled = document.getElementById("autoCollectCheck").checked;
+      const every = Number(document.getElementById("autoCollectEvery").value);
+      try {
+        const res = await api("/api/v1/spellcheck-settings", {
+          method: "PUT",
+          body: JSON.stringify({ auto_collect_enabled: enabled, auto_collect_every: every }),
+        });
+        document.getElementById("unanalyzedBadge").textContent = "미분석 " + res.unanalyzed_logs + "건";
+        document.getElementById("dictStatus").textContent = enabled
+          ? "신규 로그 " + res.auto_collect_every + "건마다 자동 후보 수집 켜짐"
+          : "자동 후보 수집 꺼짐 (수동 분석만 사용)";
+      } catch (err) {
+        document.getElementById("dictStatus").textContent = "설정 저장 실패: " + err.message;
       }
     }
 

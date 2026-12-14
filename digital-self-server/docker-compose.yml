@@ -13,3 +13,4 @@ services:
       PORT: 8790
     volumes:
       - ./data:/data
+      - ../mobile-android/app/build/outputs/apk/debug:/mobile-android/app/build/outputs/apk/debug:ro

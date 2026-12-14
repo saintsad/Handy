@@ -284,4 +284,17 @@ object DigitalSelfApiClient {
                 personaMarkdown = obj.optString("persona_markdown", "")
             )
         }
+
+    suspend fun fetchDictionaryJson(serverUrl: String, token: String): String =
+        withContext(Dispatchers.IO) {
+            val base = normalizeUrl(serverUrl)
+            val obj = executeJson(
+                Request.Builder()
+                    .url("$base/api/v1/dictionary")
+                    .withAuth(token)
+                    .get()
+                    .build()
+            )
+            obj.toString()
+        }
 }

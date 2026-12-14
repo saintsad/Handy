@@ -54,27 +54,35 @@
   - `GET /api/v1/logs`, `DELETE /api/v1/logs/:id`, `GET /api/v1/overview`, `GET /api/v1/memories/search`: 통합 음성 로그·개요·기억 검색 및 삭제
   - `POST /api/v1/synthesize`, `POST /api/v1/synthesize/start`: 8-way 병렬 파편 추출(`SHORT_TERM_MODEL`) + 임베딩 + `persona.md` 통합 업데이트 (이미 추출된 파편 재사용/이어하기 지원)
   - `GET /api/v1/events`, `GET /api/v1/synthesize/progress`: SSE 실시간 진행률 스트리밍 및 카운팅
+  - `POST /api/v1/transcribe`: 서버 측 Gemini 오디오 STT 엔드포인트 (모바일/클라이언트 고정밀 음성 인식용)
   - `POST /api/v1/ask`, `POST /api/v1/chat`: 단발성 기억 회상 및 **자비스(Jarvis) 멀티턴 대화/케어 모드** (`save_to_memory` Closed Loop 포함)
   - `GET /api/v1/snapshot`: 오프라인 폴백용 압축 `persona.md` + 핵심 기억 스냅샷 반환
-  - **Built-in Web Console (`/`):** 실시간 진행률 게이지, 로그 수집, 연속 학습, 자비스 채팅, `persona.md` 편집 UI 제공
-  - **Docker Deployment:** `Dockerfile` 및 `docker-compose.yml` 포함 (24시간 홈서버 이전용)
+  - **중앙 교정 사전 & AI 자동 맞춤법 수집 (`/api/v1/dictionary*`, `/api/v1/correction-candidates*`, `/api/v1/spellcheck-settings`):** PC/모바일 공통 교정 규칙 CRUD·일괄 임포트, LLM 기반 오타/맞춤법 후보 분석 및 검토 큐(승인/무시), N건마다 자동 수집 스케줄링
+  - **Built-in Web Console (`/`), LAN Discovery & APK Hosting (`/download/android.apk`):** 실시간 진행률 게이지, 로그 수집·삭제, 연속 학습, 자비스 채팅, `persona.md` 편집, 교정 사전·후보 검토 UI, LAN 접속 URL 안내 및 안드로이드 APK 직접 다운로드 제공
+  - **Docker Deployment:** `Dockerfile` 및 `docker-compose.yml` 포함 (24시간 홈서버 이전용, debug APK 볼륨 마운트 포함)
 
 ### Phase 2 (Prioritized ahead of Android): Desktop Integration (`handy2` Tauri Optional Server Sync)
 **Status:** Completed (2026-12-14)
 - `handy2`가 단독 로컬 모드를 기본으로 유지하면서도, 설정에서 **홈서버 통합 연동**을 켜면 PC(`handy2`)와 모바일이 하나의 통합 디지털 자아로 동작하도록 구현:
   - `src-tauri/src/settings.rs`: `digital_self_server_enabled`, `digital_self_server_url`, `digital_self_server_token`, `digital_self_device_id` 추가
   - `src-tauri/src/managers/digital_self_server.rs` & `digital_self.rs`: `event_uuid` + `server_synced` 로컬 추적, 기존 로컬 로그 일괄 업로드, 백그라운드 자동 업로드, 서버 기반 `overview`/`synthesize`/`ask`/`search_memories` 위임 및 `persona.md` 로컬 캐시
+  - `src-tauri/src/commands/dictionary.rs` & `CorrectionDictionary.tsx` / `HistorySettings.tsx`: 서버 교정 사전 양방향 동기화 및 AI 맞춤법 후보 분석·검토 큐 연동
   - `src/components/settings/digital-self/DigitalSelfSettings.tsx`: 연결 테스트, 서버 모드 토글, 로컬 미동기화 로그 업로드 UI 추가
 
-### Phase 3 (Next): Android App (`mobile-android/` — Kotlin + Jetpack Compose)
-**Status:** Planned
-- **Target UX (비개발자도 쓸 수 있는 수준):**
-  1. **Handy Voice Keyboard (`InputMethodService`):** 어느 앱(카카오톡, 메모, 브라우저 등)에서나 지구본 버튼으로 전환해 음성 입력 → 자동 문장 삽입 → 원할 때 이전 키보드(삼성/Gboard)로 원클릭 복귀. 비밀번호 필드(`TYPE_TEXT_VARIATION_PASSWORD` 등)는 자동 제외.
-  2. **Thought Capture + Offline Queue (`Room DB`):** 이동 중 네트워크가 끊겨도 폰 로컬 SQLite에 즉시 저장 (`synced = false`), Wi-Fi/Tailscale 연결 시 또는 “지금 동기화 & 학습” 버튼으로 일괄 업로드.
-  3. **Jarvis Companion + TTS:** 음성 또는 텍스트로 내 디지털 자아에게 질문/케어 요청 → 서버 응답을 화면 표시 + 안드로이드 TTS로 바로 들려주기. (서버 미연결 시 로컬 스냅샷 캐시 안내/폴백)
-- **STT Strategy:**
-  - 1차(MVP): 안드로이드/삼성 내장 `SpeechRecognizer`로 가볍고 빠르게 검증
-  - 2차(확장): 온디바이스 `sherpa-onnx` (Silero VAD + SenseVoice/Whisper) 옵션 추가
+### Phase 3: Android App (`mobile-android/` — Kotlin + Jetpack Compose)
+**Status:** MVP Completed (2026-12-14) · Post-MVP Enhancements Remaining
+- **Implemented (MVP 완료):**
+  1. **Handy Voice Keyboard (`HandyVoiceImeService`):** 어느 앱에서나 전환해 음성 입력 → 자동 문장 삽입 → 이전 키보드 원클릭 복귀. 길게 눌러 말하기(홀드)/토글 모드 전환, 가속 백스페이스 반복, 스페이스/엔터 키, 비밀번호 필드 자동 제외, 포그라운드 마이크 서비스(`MicForegroundService` + `WavAudioRecorder`), 서버 Gemini STT vs 기기 내장 `SpeechRecognizer` 전환, 교정 사전 자동 치환(`CorrectionDictionary.kt`), 키보드 내 자비스 질문/TTS 응답 지원.
+  2. **Thought Capture + Offline Queue (`LocalVoiceDb`):** 네트워크 단절 시 폰 로컬 SQLite에 즉시 저장(`synced = false`), 로그 삭제, 캡처 직후 자동 업로드 또는 "동기화 & 학습"으로 일괄 업로드/합성 트리거.
+  3. **Jarvis Companion + On-Device TTS (`JarvisTtsHelper`):** `care` / `recall` / `copilot` 모드, 음성/텍스트 질문, 질문 기억 저장 옵션, 안드로이드 내장 TTS 응답 재생·중지, `persona.md` 오프라인 스냅샷 캐시 및 서버 교정 사전 캐시(`SyncCoordinator`) 구현.
+- **Remaining in Phase 3 & Immediate Ops (남은 작업):**
+  - [ ] **즉시 배포/검증:** 마지막 커밋(`c2c93d8`, 모바일 교정 사전/로그 삭제 반영) 이후 `app-debug.apk` 재빌드(`Dec 14 23:46` 빌드 이후 수정분 반영), `digital-self-server` 최신 코드 재기동, 실기기 타 앱(카카오톡/메모 등) E2E 검증
+  - [ ] **홈 화면 생각 기록 위젯:** `AppWidget` / Glance 기반 원터치 음성 캡처 위젯 추가
+  - [ ] **백그라운드 주기적 동기화:** `WorkManager`를 이용한 오프라인 큐·교정 사전 백그라운드 자동 동기화
+  - [ ] **온디바이스 고속 오프라인 STT:** `sherpa-onnx` (Silero VAD + SenseVoice/Whisper) 옵션 추가
+  - [ ] **모바일 테스트 & 릴리스 빌드:** Android 단위/UI 테스트 구축 및 릴리스 서명(Release Signing) 분리
+- **24/7 Home Server Migration & Secure Remote Access (인프라 남은 작업):**
+  - [ ] Mac 로컬 데이터(`digital-self-server/data`)를 상시 가동 홈서버(Docker)로 이전하고, 외부망 접속용 Tailscale 또는 HTTPS 리버스 프록시 + `API_TOKEN` 인증 구성
 
 ---
 
@@ -137,4 +145,6 @@ PC(`handy2`)와 모바일(Android)이 동일한 포맷으로 로그를 주고받
 - **2026-12-14 (Phase 1):** `digital-self-server/` 구축 (Bun + `bun:sqlite` + Gemini/Ollama/OpenAI 연동, Docker 지원, 내장 웹 콘솔, 8-way 병렬 파편 추출, `SHORT_TERM_MODEL` 분리, SSE 실시간 진행률 스트림 및 전체 대기열 연속 학습 구현).
 - **2026-12-14 (Phase 2 - Handy2 연동):** `handy2` 맥앱에 선택적 홈서버 통합 연동 추가 (`settings.rs`, `digital_self_server.rs`, `digital_self.rs`, `actions.rs`, `DigitalSelfSettings.tsx`, 28개 로케일 i18n, 릴리스 빌드 `/Applications/Voice Input History.app` 설치).
 - **2026-12-14 (Backlog 기록):** 토큰 원가 실측 기반 3단 요금제 설계안 및 원가 50%+ 절감 과제(Task A~E) 문서화.
+- **2026-12-14 (Phase 3 - Android MVP & 서버 STT/APK 배포):** `mobile-android/` 프로젝트 초기화 및 MVP 완성 — `HandyVoiceImeService`(홀드/토글 모드, 백스페이스 반복, 포그라운드 마이크 서비스 `MicForegroundService`), 생각 기록 오프라인 SQLite 큐, 자비스 채팅 + 안드로이드 TTS(`JarvisTtsHelper`), 서버 `/api/v1/transcribe` · LAN URL 탐색 · `/download/android.apk` 배포 엔드포인트 구현.
+- **2026-12-14 (중앙 교정 사전 통합 & 자동 맞춤법 수집):** PC·서버·Android 공통 교정 사전 동기화(`/api/v1/dictionary*`), LLM 오타 후보 검토 큐(`/api/v1/correction-candidates*`), 자동 맞춤법 검사 수집 주기 설정(`/api/v1/spellcheck-settings`), 로그 삭제(`DELETE /api/v1/logs/:id`), 모바일 `CorrectionDictionary.kt` 및 UI 스크립트 리팩터링(`c2c93d8`) 반영.
 

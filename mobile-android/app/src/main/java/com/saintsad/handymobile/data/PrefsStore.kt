@@ -33,6 +33,10 @@ class PrefsStore(context: Context) {
         get() = prefs.getBoolean(KEY_USE_SERVER_STT, true)
         set(value) = prefs.edit().putBoolean(KEY_USE_SERVER_STT, value).apply()
 
+    var imeHoldToSpeak: Boolean
+        get() = prefs.getBoolean(KEY_IME_HOLD_TO_SPEAK, true)
+        set(value) = prefs.edit().putBoolean(KEY_IME_HOLD_TO_SPEAK, value).apply()
+
     var cachedPersonaMarkdown: String
         get() = prefs.getString(KEY_CACHED_PERSONA, "") ?: ""
         set(value) = prefs.edit().putString(KEY_CACHED_PERSONA, value).apply()
@@ -50,6 +54,7 @@ class PrefsStore(context: Context) {
         private const val KEY_AUTO_SYNC = "auto_sync"
         private const val KEY_AUTO_TTS = "auto_tts"
         private const val KEY_USE_SERVER_STT = "use_server_stt"
+        private const val KEY_IME_HOLD_TO_SPEAK = "ime_hold_to_speak"
         private const val KEY_CACHED_PERSONA = "cached_persona"
     }
 }

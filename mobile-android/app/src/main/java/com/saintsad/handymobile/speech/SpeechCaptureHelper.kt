@@ -37,6 +37,10 @@ class SpeechCaptureHelper(
     private var recognizer: SpeechRecognizer? = null
     private var startedAtMs: Long = 0L
     private var active = false
+    private var speechReady = false
+    private var stopRequested = false
+    private var lastPartialText = ""
+    private var pendingStopRunnable: Runnable? = null
 
     fun isListening(): Boolean = active
 
@@ -51,29 +55,41 @@ class SpeechCaptureHelper(
             return
         }
 
+        clearPendingStop()
+        speechReady = false
+        stopRequested = false
+        lastPartialText = ""
+        startedAtMs = System.currentTimeMillis()
+
         if (prefs.useServerStt) {
             if (useForegroundService) {
                 active = true
                 MicForegroundService.startRecording(
                     context = context,
-                    onReady = { if (active) onReady() },
+                    onReady = {
+                        speechReady = true
+                        if (active) onReady()
+                    },
                     onRms = { rms -> if (active) onRms(rms) },
                     onStopped = { wavBytes, durationMs, peak ->
                         active = false
+                        speechReady = false
                         handleRecordedWav(wavBytes, durationMs, peak)
                     },
                     onError = { err ->
                         active = false
+                        speechReady = false
                         onError(err)
                     }
                 )
             } else {
                 val started = wavRecorder.start(
                     onRms = { rms -> mainHandler.post { if (active) onRms(rms) } },
-                    onError = { err -> mainHandler.post { active = false; onError(err) } }
+                    onError = { err -> mainHandler.post { active = false; speechReady = false; onError(err) } }
                 )
                 if (started) {
                     active = true
+                    speechReady = true
                     onReady()
                 }
             }
@@ -93,18 +109,38 @@ class SpeechCaptureHelper(
 
         sr.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
-                onReady()
+                speechReady = true
+                if (!active) return
+                if (stopRequested) {
+                    sr.stopListening()
+                } else {
+                    onReady()
+                }
             }
 
             override fun onBeginningOfSpeech() = Unit
             override fun onRmsChanged(rmsdB: Float) {
-                onRms(rmsdB)
+                if (active && !stopRequested) {
+                    onRms(rmsdB)
+                }
             }
             override fun onBufferReceived(buffer: ByteArray?) = Unit
             override fun onEndOfSpeech() = Unit
 
             override fun onError(error: Int) {
+                clearPendingStop()
+                val wasStopRequested = stopRequested
+                val fallbackPartial = lastPartialText
                 active = false
+                speechReady = false
+                stopRequested = false
+                if (wasStopRequested && fallbackPartial.isNotBlank() &&
+                    (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+                ) {
+                    val duration = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L)
+                    onResult(fallbackPartial, duration)
+                    return
+                }
                 val msg = when (error) {
                     SpeechRecognizer.ERROR_AUDIO -> "오디오 녹음 오류가 발생했습니다."
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "마이크 권한이 없습니다."
@@ -119,10 +155,14 @@ class SpeechCaptureHelper(
             }
 
             override fun onResults(results: Bundle?) {
+                clearPendingStop()
+                val fallbackPartial = lastPartialText
                 active = false
+                speechReady = false
+                stopRequested = false
                 val duration = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L)
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                val text = matches?.firstOrNull()?.trim().orEmpty()
+                val text = matches?.firstOrNull()?.trim().orEmpty().ifBlank { fallbackPartial }
                 if (text.isEmpty()) {
                     onError("인식된 문장이 없습니다.")
                 } else {
@@ -135,6 +175,7 @@ class SpeechCaptureHelper(
                     partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 val text = matches?.firstOrNull()?.trim().orEmpty()
                 if (text.isNotEmpty()) {
+                    lastPartialText = text
                     onPartial(text)
                 }
             }
@@ -156,18 +197,61 @@ class SpeechCaptureHelper(
 
     fun stop() {
         if (!active) return
+        clearPendingStop()
+        stopRequested = true
         if (prefs.useServerStt && useForegroundService) {
             MicForegroundService.stopRecording(context)
             return
         }
         if (wavRecorder.isRecording()) {
             active = false
+            speechReady = false
             val (wavBytes, durationMs) = wavRecorder.stop()
             val peak = wavRecorder.lastMaxPeak()
             handleRecordedWav(wavBytes, durationMs, peak)
             return
         }
-        recognizer?.stopListening()
+        if (speechReady) {
+            recognizer?.stopListening()
+        }
+    }
+
+    /**
+     * Stops recording after a brief tail window so the final syllable isn't clipped
+     * when the user releases the push-to-talk button.
+     */
+    fun stopAfterTail(delayMs: Long = 180L) {
+        if (!active || pendingStopRunnable != null) return
+        stopRequested = true
+        onTranscribing()
+        val runnable = Runnable {
+            pendingStopRunnable = null
+            if (active) {
+                stop()
+            }
+        }
+        pendingStopRunnable = runnable
+        mainHandler.postDelayed(runnable, delayMs)
+    }
+
+    fun cancel(reason: String? = null) {
+        clearPendingStop()
+        active = false
+        speechReady = false
+        stopRequested = false
+        if (useForegroundService) {
+            MicForegroundService.cancelRecording(context)
+        }
+        wavRecorder.cancel()
+        destroyRecognizerOnly()
+        if (!reason.isNullOrBlank()) {
+            onError(reason)
+        }
+    }
+
+    private fun clearPendingStop() {
+        pendingStopRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingStopRunnable = null
     }
 
     private fun handleRecordedWav(wavBytes: ByteArray, durationMs: Long, peak: Int) {
@@ -205,7 +289,10 @@ class SpeechCaptureHelper(
     }
 
     fun destroyRecognizer() {
+        clearPendingStop()
         active = false
+        speechReady = false
+        stopRequested = false
         if (useForegroundService) {
             MicForegroundService.cancelRecording(context)
         }

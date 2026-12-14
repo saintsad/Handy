@@ -1,15 +1,17 @@
 package com.saintsad.handymobile.ime
 
-import android.content.res.ColorStateList
+import android.annotation.SuppressLint
 import android.graphics.Color
 import android.inputmethodservice.InputMethodService
 import android.os.Build
 import android.text.InputType
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
-import android.widget.Button
+import android.widget.CheckBox
 import android.widget.TextView
 import com.saintsad.handymobile.R
 import com.saintsad.handymobile.data.LocalVoiceDb
@@ -32,10 +34,14 @@ class HandyVoiceImeService : InputMethodService() {
 
     private var txtStatus: TextView? = null
     private var txtQueue: TextView? = null
-    private var btnSpeak: Button? = null
-    private var btnMode: Button? = null
+    private var btnSpeak: TextView? = null
+    private var btnMode: TextView? = null
+    private var chkHold: CheckBox? = null
 
     private var jarvisAskMode = false
+    private var holdStartedAtMs = 0L
+    private var activeHoldPointer = false
+    private var showingPartialText = false
 
     override fun onCreate() {
         super.onCreate()
@@ -45,25 +51,36 @@ class HandyVoiceImeService : InputMethodService() {
             context = this,
             useForegroundService = true,
             onReady = {
+                showingPartialText = false
                 txtStatus?.text = if (jarvisAskMode) {
-                    "🎙️ 자비스에게 물어볼 내용을 말씀하세요..."
+                    "자비스에게 물어볼 내용을 말씀하세요..."
                 } else {
-                    "🎙️ 듣고 있습니다... 말씀하세요"
+                    "듣고 있습니다... 말씀하세요"
                 }
                 updateSpeakButton(listening = true)
             },
             onRms = { rms ->
-                if (speechHelper.isListening() && txtStatus?.text?.startsWith("🎙️") == true) {
-                    val bars = ((rms + 2f) / 2f).toInt().coerceIn(0, 6)
-                    val meter = "▆".repeat(bars).padEnd(6, '▁')
-                    btnSpeak?.text = "⏹️ 말 끝남 (누르면 변환) [$meter]"
+                if (speechHelper.isListening() && !showingPartialText) {
+                    val level = ((rms + 2f) / 3f).toInt().coerceIn(0, 4)
+                    val dots = "·".repeat(level).ifEmpty { "·" }
+                    btnSpeak?.text = if (prefs.imeHoldToSpeak) {
+                        "듣는 중 (떼면 입력) $dots"
+                    } else {
+                        "듣는 중 (누르면 입력) $dots"
+                    }
                 }
             },
             onTranscribing = {
+                showingPartialText = false
                 updateSpeakButton(listening = false)
-                txtStatus?.text = "⏳ 서버 AI가 음성을 텍스트로 변환 중..."
+                txtStatus?.text = if (prefs.useServerStt) {
+                    "서버 AI 음성 변환 중..."
+                } else {
+                    "음성 인식 마무리 중..."
+                }
             },
             onPartial = { partial ->
+                showingPartialText = true
                 txtStatus?.text = partial
             },
             onResult = { text, durationMs ->
@@ -83,36 +100,39 @@ class HandyVoiceImeService : InputMethodService() {
         txtQueue = view.findViewById(R.id.txtImeQueue)
         btnSpeak = view.findViewById(R.id.btnImeSpeak)
         btnMode = view.findViewById(R.id.btnModeToggle)
+        chkHold = view.findViewById(R.id.chkImeHold)
 
-        val btnSwitch = view.findViewById<Button>(R.id.btnSwitchKeyboard)
-        val btnBackspace = view.findViewById<Button>(R.id.btnImeBackspace)
-        val btnSpace = view.findViewById<Button>(R.id.btnImeSpace)
-        val btnEnter = view.findViewById<Button>(R.id.btnImeEnter)
+        val btnSwitch = view.findViewById<TextView>(R.id.btnSwitchKeyboard)
+        val btnBackspace = view.findViewById<TextView>(R.id.btnImeBackspace)
+        val btnSpace = view.findViewById<TextView>(R.id.btnImeSpace)
+        val btnEnter = view.findViewById<TextView>(R.id.btnImeEnter)
 
         btnMode?.setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             jarvisAskMode = !jarvisAskMode
             refreshModeLabel()
         }
 
-        btnSwitch.setOnClickListener { switchBackToPreviousIme() }
-
-        btnSpeak?.setOnClickListener {
-            if (speechHelper.isListening()) {
-                speechHelper.stop()
-            } else {
-                speechHelper.start()
-            }
+        btnSwitch.setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            switchBackToPreviousIme()
         }
 
+        syncHoldCheckbox()
+        applySpeakInteractionMode()
+
         btnBackspace.setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             currentInputConnection?.deleteSurroundingText(1, 0)
         }
 
         btnSpace.setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             currentInputConnection?.commitText(" ", 1)
         }
 
         btnEnter.setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             val ic = currentInputConnection ?: return@setOnClickListener
             val actionId = currentInputEditorInfo?.imeOptions?.and(EditorInfo.IME_MASK_ACTION) ?: 0
             if (actionId != EditorInfo.IME_ACTION_NONE && actionId != EditorInfo.IME_ACTION_UNSPECIFIED) {
@@ -131,8 +151,29 @@ class HandyVoiceImeService : InputMethodService() {
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         refreshQueueLabel()
+        syncHoldCheckbox()
+        applySpeakInteractionMode()
         if (isPasswordField(info)) {
-            txtStatus?.text = "🔒 비밀번호 입력창에서는 디지털 자아에 기록되지 않습니다."
+            txtStatus?.text = "비밀번호 입력창에서는 디지털 자아에 기록되지 않습니다."
+        }
+    }
+
+    private fun syncHoldCheckbox() {
+        val box = chkHold ?: return
+        box.setOnCheckedChangeListener(null)
+        box.isChecked = prefs.imeHoldToSpeak
+        box.setOnCheckedChangeListener { _, isChecked ->
+            if (speechHelper.isListening()) {
+                speechHelper.cancel()
+            }
+            activeHoldPointer = false
+            prefs.imeHoldToSpeak = isChecked
+            applySpeakInteractionMode()
+            txtStatus?.text = if (isChecked) {
+                "홀드 모드: 누른 채 말하고 손을 떼면 입력됩니다."
+            } else {
+                "토글 모드: 한 번 눌러 시작하고 다시 눌러 끝냅니다."
+            }
         }
     }
 
@@ -148,17 +189,17 @@ class HandyVoiceImeService : InputMethodService() {
 
         if (jarvisAskMode) {
             if (isPassword) {
-                txtStatus?.text = "🔒 비밀번호 입력창에서는 자비스 호출을 사용할 수 없습니다."
+                txtStatus?.text = "비밀번호 입력창에서는 자비스 호출을 사용할 수 없습니다."
                 return
             }
-            txtStatus?.text = "🤖 자비스가 디지털 자아를 조회 중..."
+            txtStatus?.text = "자비스가 디지털 자아를 조회 중..."
             serviceScope.launch {
                 runCatching {
                     DigitalSelfApiClient.askJarvisQuick(prefs.serverUrl, prefs.apiToken, text)
                 }.onSuccess { answer ->
                     if (answer.isNotBlank()) {
                         currentInputConnection?.commitText(answer, 1)
-                        txtStatus?.text = "✅ 자비스 답변 입력 완료"
+                        txtStatus?.text = "자비스 답변 입력 완료"
                     } else {
                         txtStatus?.text = "자비스 응답이 비어 있습니다."
                     }
@@ -172,7 +213,7 @@ class HandyVoiceImeService : InputMethodService() {
         currentInputConnection?.commitText("$text ", 1)
 
         if (isPassword) {
-            txtStatus?.text = "🔒 입력 완료 (보안 필드로 기록 제외됨)"
+            txtStatus?.text = "입력 완료 (보안 필드로 기록 제외됨)"
             return
         }
 
@@ -185,7 +226,7 @@ class HandyVoiceImeService : InputMethodService() {
             audioDurationMs = durationMs
         )
         refreshQueueLabel()
-        txtStatus?.text = "✅ 입력 & 로컬 저장: $text"
+        txtStatus?.text = "입력 및 저장: $text"
 
         if (prefs.autoSyncAfterCapture) {
             serviceScope.launch {
@@ -223,9 +264,9 @@ class HandyVoiceImeService : InputMethodService() {
     }
 
     private fun refreshModeLabel() {
-        btnMode?.text = if (jarvisAskMode) "🤖 자비스 질문" else "🎙️ 받아쓰기"
+        btnMode?.text = if (jarvisAskMode) "자비스 질문" else "받아쓰기"
         btnMode?.setTextColor(
-            Color.parseColor(if (jarvisAskMode) "#4ADE80" else "#8AB4F8")
+            Color.parseColor(if (jarvisAskMode) "#86EFAC" else "#93C5FD")
         )
     }
 
@@ -234,10 +275,88 @@ class HandyVoiceImeService : InputMethodService() {
         txtQueue?.text = if (unsynced > 0) "미전송 $unsynced 건" else "동기화 완료"
     }
 
+    @SuppressLint("ClickableViewAccessibility")
+    private fun applySpeakInteractionMode() {
+        val speakBtn = btnSpeak ?: return
+        if (prefs.imeHoldToSpeak) {
+            speakBtn.setOnClickListener(null)
+            speakBtn.setOnTouchListener { v, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        v.isPressed = true
+                        v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        holdStartedAtMs = System.currentTimeMillis()
+                        activeHoldPointer = true
+                        if (!speechHelper.isListening()) {
+                            speechHelper.start()
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        v.isPressed = false
+                        if (activeHoldPointer) {
+                            activeHoldPointer = false
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                                v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_RELEASE)
+                            }
+                            finishHoldGesture(isCancelled = false)
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
+                        v.isPressed = false
+                        if (activeHoldPointer) {
+                            activeHoldPointer = false
+                            finishHoldGesture(isCancelled = true)
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
+        } else {
+            speakBtn.setOnTouchListener(null)
+            speakBtn.setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                if (speechHelper.isListening()) {
+                    speechHelper.stop()
+                } else {
+                    speechHelper.start()
+                }
+            }
+        }
+        updateSpeakButton(speechHelper.isListening())
+    }
+
+    private fun finishHoldGesture(isCancelled: Boolean) {
+        if (!speechHelper.isListening()) {
+            updateSpeakButton(listening = false)
+            return
+        }
+        val heldMs = System.currentTimeMillis() - holdStartedAtMs
+        if (heldMs < 240L) {
+            speechHelper.cancel("꾹 누른 상태에서 말씀하고 손을 떼세요.")
+            updateSpeakButton(listening = false)
+        } else if (isCancelled) {
+            speechHelper.stopAfterTail(120L)
+        } else {
+            speechHelper.stopAfterTail(180L)
+        }
+    }
+
     private fun updateSpeakButton(listening: Boolean) {
-        btnSpeak?.text = if (listening) "⏹️ 듣기 중지" else "🎙️ 눌러서 말하기"
-        btnSpeak?.backgroundTintList = ColorStateList.valueOf(
-            Color.parseColor(if (listening) "#4ADE80" else "#6EA8FE")
+        val holdMode = prefs.imeHoldToSpeak
+        btnSpeak?.text = when {
+            listening && holdMode -> "듣는 중 (떼면 입력)"
+            listening -> "듣기 중지"
+            holdMode -> "누르고 말하기"
+            else -> "눌러서 말하기"
+        }
+        btnSpeak?.setBackgroundResource(
+            if (listening) R.drawable.ime_key_speak_active else R.drawable.ime_key_speak_idle
+        )
+        btnSpeak?.setTextColor(
+            Color.parseColor(if (listening) "#FFFFFF" else "#E5E7EB")
         )
     }
 }

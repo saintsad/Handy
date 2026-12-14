@@ -715,6 +715,7 @@ private fun SettingsTab(
     var deviceDraft by remember { mutableStateOf(prefs.deviceId) }
     var autoSync by remember { mutableStateOf(prefs.autoSyncAfterCapture) }
     var useServerStt by remember { mutableStateOf(prefs.useServerStt) }
+    var imeHoldToSpeak by remember { mutableStateOf(prefs.imeHoldToSpeak) }
     var statusMsg by remember { mutableStateOf("") }
     var cachedPersona by remember { mutableStateOf(prefs.cachedPersonaMarkdown) }
     var testField by remember { mutableStateOf("") }
@@ -846,6 +847,27 @@ private fun SettingsTab(
                         onCheckedChange = {
                             useServerStt = it
                             prefs.useServerStt = it
+                        }
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("키보드 누르고 말하기 (홀드)", fontSize = 13.sp)
+                        Text(
+                            "누른 채 말하고 손을 떼면 자동 입력 (키보드 '홀드' 체크와 연동)",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = imeHoldToSpeak,
+                        onCheckedChange = {
+                            imeHoldToSpeak = it
+                            prefs.imeHoldToSpeak = it
                         }
                     )
                 }

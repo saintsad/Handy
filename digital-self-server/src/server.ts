@@ -200,6 +200,24 @@ export function createApp(config: ServerConfig) {
         );
       }
 
+      if (req.method === "POST" && path === "/api/v1/transcribe") {
+        const body = await readJsonBody<{
+          audio_base64?: string;
+          mime_type?: string;
+          language?: string;
+        }>(req);
+        if (!body.audio_base64?.trim()) {
+          return errorResponse("'audio_base64' is required.");
+        }
+        return jsonResponse(
+          await engine.transcribeAudio({
+            audioBase64: body.audio_base64,
+            mimeType: body.mime_type,
+            language: body.language,
+          })
+        );
+      }
+
       if (req.method === "POST" && path === "/api/v1/ask") {
         const body = await readJsonBody<{ question?: string; mode?: JarvisMode }>(req);
         if (!body.question?.trim()) {

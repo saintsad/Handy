@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { DigitalSelfStore } from "./db";
 import { LlmGateway, type LlmChatMessage } from "./llm";
 import type {
@@ -526,6 +528,63 @@ export class DigitalSelfEngine {
       });
       throw err;
     }
+  }
+
+  public async transcribeAudio(params: {
+    audioBase64: string;
+    mimeType?: string;
+    language?: string;
+  }): Promise<{ text: string; provider: string; model: string }> {
+    const clean = params.audioBase64.trim();
+    if (!clean) {
+      throw new Error("audio_base64 cannot be empty.");
+    }
+
+    const mimeType = params.mimeType || "audio/wav";
+    if (mimeType === "audio/wav") {
+      const buf = Buffer.from(clean, "base64");
+      if (buf.length > 44) {
+        let maxAbs = 0;
+        let sumSq = 0;
+        const sampleCount = Math.floor((buf.length - 44) / 2);
+        for (let offset = 44; offset + 1 < buf.length; offset += 2) {
+          const sample = buf.readInt16LE(offset);
+          const abs = Math.abs(sample);
+          if (abs > maxAbs) maxAbs = abs;
+          sumSq += sample * sample;
+        }
+        const rms = sampleCount > 0 ? Math.sqrt(sumSq / sampleCount) : 0;
+        writeFileSync(join(this.store.dataDir, "last_stt.wav"), buf);
+        console.log(
+          `[transcribe] received WAV bytes=${buf.length} samples=${sampleCount} maxAbs=${maxAbs} rms=${rms.toFixed(1)}`
+        );
+        if (maxAbs < 200 || rms < 25) {
+          console.log(
+            `[transcribe] rejected silent WAV (samples=${sampleCount}, maxAbs=${maxAbs}, rms=${rms.toFixed(1)})`
+          );
+          return {
+            text: "",
+            provider: "silence-gate",
+            model: "pcm-check",
+          };
+        }
+      }
+    }
+
+    const res = await this.llm.transcribeAudio(
+      clean,
+      mimeType,
+      params.language || "ko"
+    );
+    if (!res) {
+      throw new Error("Server LLM is not configured for audio transcription.");
+    }
+    console.log(`[transcribe] model=${res.model} text=${JSON.stringify(res.text)}`);
+    return {
+      text: res.text,
+      provider: res.provider,
+      model: res.model,
+    };
   }
 
   public async ask(question: string, mode: JarvisMode = "recall"): Promise<AskResult> {

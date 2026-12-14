@@ -176,6 +176,52 @@ export class LlmGateway {
     };
   }
 
+  public async transcribeAudio(
+    audioBase64: string,
+    mimeType = "audio/wav",
+    languageHint = "ko"
+  ): Promise<LlmResult | null> {
+    if (!this.isConfigured()) {
+      return null;
+    }
+    if (this.config.llmProvider !== "gemini") {
+      throw new Error("Server audio transcription currently requires LLM_PROVIDER=gemini.");
+    }
+
+    const model = (this.config.llmModel || this.getShortTermModel() || "gemini-2.5-flash").replace(
+      /^models\//,
+      ""
+    );
+    const instruction = [
+      `Listen carefully to the attached audio and transcribe ONLY the exact spoken words verbatim (${languageHint || "Korean/English"}).`,
+      "NEVER guess, complete, or invent common assistant phrases (such as alarms, weather, or commands) if the audio is cut off, noisy, or unclear.",
+      "If there is no clear intelligible speech, return an empty string.",
+      "Output ONLY the exact transcript with no quotes or extra commentary.",
+    ].join("\n");
+
+    return this.callGeminiGenerateContent(
+      model,
+      {
+        contents: [
+          {
+            role: "user",
+            parts: [
+              { text: instruction },
+              {
+                inlineData: {
+                  mimeType,
+                  data: audioBase64,
+                },
+              },
+            ],
+          },
+        ],
+      },
+      0.0,
+      false
+    );
+  }
+
   private async completeGemini(
     messages: LlmChatMessage[],
     temperature: number,
@@ -194,6 +240,24 @@ export class LlmGateway {
         parts: [{ text: m.content }],
       }));
 
+    const payload: Record<string, unknown> = { contents };
+    if (systemMsg) {
+      payload.systemInstruction = { parts: [{ text: systemMsg }] };
+    }
+    return this.callGeminiGenerateContent(
+      model,
+      payload,
+      temperature,
+      Boolean(options?.disableThinking)
+    );
+  }
+
+  private async callGeminiGenerateContent(
+    model: string,
+    payload: Record<string, unknown>,
+    temperature: number,
+    disableThinking: boolean
+  ): Promise<LlmResult> {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
       model
     )}:generateContent`;
@@ -202,18 +266,15 @@ export class LlmGateway {
       const generationConfig: Record<string, unknown> = { temperature };
       if (withThinkingOff) {
         const lower = model.toLowerCase();
-        generationConfig.thinkingConfig = lower.includes("gemini-3")
-          ? { thinkingLevel: "minimal" }
-          : { thinkingBudget: 0 };
+        generationConfig.thinkingConfig =
+          lower.includes("gemini-3") || lower.includes("gemini-4")
+            ? { thinkingLevel: "minimal" }
+            : { thinkingBudget: 0 };
       }
-      const body: Record<string, unknown> = { contents, generationConfig };
-      if (systemMsg) {
-        body.systemInstruction = { parts: [{ text: systemMsg }] };
-      }
-      return body;
+      return { ...payload, generationConfig };
     };
 
-    const tryThinkingOff = Boolean(options?.disableThinking) && !thinkingRejectedModels.has(model);
+    const tryThinkingOff = disableThinking && !thinkingRejectedModels.has(model);
     let res = await fetch(url, {
       method: "POST",
       headers: {
@@ -241,13 +302,24 @@ export class LlmGateway {
       throw new Error(`Gemini error ${res.status}: ${await res.text()}`);
     }
     const json = (await res.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      candidates?: Array<{
+        finishReason?: string;
+        content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+      }>;
     };
-    const text = json.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
+    const parts = json.candidates?.[0]?.content?.parts ?? [];
+    const text = parts
+      .filter((p) => !p.thought)
+      .map((p) => p.text ?? "")
+      .join("")
+      .trim();
+    if (!text) {
+      console.warn(`[gemini:${model}] empty text response:`, JSON.stringify(json));
+    }
     return {
       provider: "gemini",
       model,
-      text: text.trim(),
+      text,
     };
   }
 }

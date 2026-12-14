@@ -249,5 +249,31 @@ describe("digital-self-server API", () => {
     expect(finalProgress.phase).toBe("done");
     expect(finalProgress.overall_completed).toBe(2);
     expect(finalProgress.remaining_pending).toBe(0);
+
+    const badTranscribe = await handler(
+      new Request("http://localhost/api/v1/transcribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      })
+    );
+    expect(badTranscribe.status).toBe(400);
+
+    // Silent 16kHz WAV (44-byte header + 3200 zero bytes) must be rejected by silence-gate
+    const silentWav = Buffer.alloc(44 + 3200, 0);
+    const silentRes = await handler(
+      new Request("http://localhost/api/v1/transcribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          audio_base64: silentWav.toString("base64"),
+          mime_type: "audio/wav",
+        }),
+      })
+    );
+    expect(silentRes.status).toBe(200);
+    const silentJson = (await silentRes.json()) as { text: string; provider: string };
+    expect(silentJson.text).toBe("");
+    expect(silentJson.provider).toBe("silence-gate");
   });
 });

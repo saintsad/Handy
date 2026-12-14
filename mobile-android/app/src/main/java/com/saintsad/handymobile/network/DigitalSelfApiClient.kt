@@ -1,5 +1,6 @@
 package com.saintsad.handymobile.network
 
+import android.util.Base64
 import com.saintsad.handymobile.data.LocalVoiceLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -239,6 +240,29 @@ object DigitalSelfApiClient {
                 .build()
         )
         obj.optString("answer", "")
+    }
+
+    suspend fun transcribeAudio(
+        serverUrl: String,
+        token: String,
+        wavBytes: ByteArray
+    ): String = withContext(Dispatchers.IO) {
+        val base = normalizeUrl(serverUrl)
+        val b64 = Base64.encodeToString(wavBytes, Base64.NO_WRAP)
+        val payload = JSONObject()
+            .put("audio_base64", b64)
+            .put("mime_type", "audio/wav")
+            .put("language", "ko")
+            .toString()
+            .toRequestBody(jsonMedia)
+        val obj = executeJson(
+            Request.Builder()
+                .url("$base/api/v1/transcribe")
+                .withAuth(token)
+                .post(payload)
+                .build()
+        )
+        obj.optString("text", "").trim()
     }
 
     suspend fun fetchSnapshot(serverUrl: String, token: String): SnapshotResult =

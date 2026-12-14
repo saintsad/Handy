@@ -43,6 +43,7 @@ class HandyVoiceImeService : InputMethodService() {
         db = LocalVoiceDb(this)
         speechHelper = SpeechCaptureHelper(
             context = this,
+            useForegroundService = true,
             onReady = {
                 txtStatus?.text = if (jarvisAskMode) {
                     "🎙️ 자비스에게 물어볼 내용을 말씀하세요..."
@@ -55,8 +56,12 @@ class HandyVoiceImeService : InputMethodService() {
                 if (speechHelper.isListening() && txtStatus?.text?.startsWith("🎙️") == true) {
                     val bars = ((rms + 2f) / 2f).toInt().coerceIn(0, 6)
                     val meter = "▆".repeat(bars).padEnd(6, '▁')
-                    btnSpeak?.text = "⏹️ 듣는 중 [$meter]"
+                    btnSpeak?.text = "⏹️ 말 끝남 (누르면 변환) [$meter]"
                 }
+            },
+            onTranscribing = {
+                updateSpeakButton(listening = false)
+                txtStatus?.text = "⏳ 서버 AI가 음성을 텍스트로 변환 중..."
             },
             onPartial = { partial ->
                 txtStatus?.text = partial

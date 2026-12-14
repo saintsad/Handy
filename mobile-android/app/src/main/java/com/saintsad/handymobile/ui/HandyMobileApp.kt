@@ -278,7 +278,11 @@ private fun CaptureTab(
             onRms = { rms ->
                 val bars = ((rms + 2f) / 2f).toInt().coerceIn(0, 6)
                 val meter = "▆".repeat(bars).padEnd(6, '▁')
-                onStatusChange("🎙️ 듣는 중 [$meter]")
+                onStatusChange("🎙️ 녹음 중 (다시 누르면 변환) [$meter]")
+            },
+            onTranscribing = {
+                isListening = false
+                onStatusChange("⏳ 서버 AI가 음성을 텍스트로 변환 중...")
             },
             onPartial = { partial -> draftText = partial },
             onResult = { text, duration ->
@@ -531,6 +535,15 @@ private fun JarvisTab(
         SpeechCaptureHelper(
             context = context,
             onReady = { isListening = true },
+            onRms = { rms ->
+                val bars = ((rms + 2f) / 2f).toInt().coerceIn(0, 6)
+                val meter = "▆".repeat(bars).padEnd(6, '▁')
+                input = "🎙️ [$meter]"
+            },
+            onTranscribing = {
+                isListening = false
+                input = "⏳ 변환 중..."
+            },
             onPartial = { input = it },
             onResult = { text, _ ->
                 isListening = false
@@ -539,6 +552,7 @@ private fun JarvisTab(
             },
             onError = { msg ->
                 isListening = false
+                input = ""
                 messages.add(JarvisUiMessage(isUser = false, text = msg))
             }
         )
@@ -700,6 +714,7 @@ private fun SettingsTab(
     var tokenDraft by remember { mutableStateOf(prefs.apiToken) }
     var deviceDraft by remember { mutableStateOf(prefs.deviceId) }
     var autoSync by remember { mutableStateOf(prefs.autoSyncAfterCapture) }
+    var useServerStt by remember { mutableStateOf(prefs.useServerStt) }
     var statusMsg by remember { mutableStateOf("") }
     var cachedPersona by remember { mutableStateOf(prefs.cachedPersonaMarkdown) }
     var testField by remember { mutableStateOf("") }
@@ -810,6 +825,27 @@ private fun SettingsTab(
                         onCheckedChange = {
                             autoSync = it
                             prefs.autoSyncAfterCapture = it
+                        }
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("서버 AI 음성인식 사용 (Gemini)", fontSize = 13.sp)
+                        Text(
+                            "끄면 기기 내장(Google/삼성) 음성인식을 사용합니다",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = useServerStt,
+                        onCheckedChange = {
+                            useServerStt = it
+                            prefs.useServerStt = it
                         }
                     )
                 }

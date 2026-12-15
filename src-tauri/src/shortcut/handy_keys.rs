@@ -28,7 +28,7 @@
 //! via Tauri's event system.
 
 use handy_keys::{Hotkey, HotkeyId, HotkeyManager, HotkeyState, KeyboardListener};
-use log::{debug, error, info};
+use log::{debug, error, info, warn};
 use serde::Serialize;
 use specta::Type;
 use std::collections::HashMap;
@@ -36,6 +36,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+#[cfg(target_os = "macos")]
+use std::time::SystemTime;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::settings::{self, get_settings, ShortcutBinding};
@@ -112,73 +115,181 @@ impl HandyKeysState {
     }
 
     /// The main manager thread - owns the HotkeyManager and processes commands
-    fn manager_thread(cmd_rx: Receiver<ManagerCommand>, app: AppHandle, manager: HotkeyManager) {
+    fn manager_thread(
+        cmd_rx: Receiver<ManagerCommand>,
+        app: AppHandle,
+        initial_manager: HotkeyManager,
+    ) {
         info!("handy-keys manager thread started");
 
-        // Maps binding IDs to HotkeyIds and hotkey strings
+        const RECOVERY_RETRY_INTERVAL: Duration = Duration::from_secs(2);
+        #[cfg(target_os = "macos")]
+        const SLEEP_JUMP_THRESHOLD: Duration = Duration::from_secs(10);
+
+        let mut manager: Option<HotkeyManager> = Some(initial_manager);
+        // Canonical binding table so shortcuts can be re-registered after recovery.
+        let mut registered_bindings: HashMap<String, String> = HashMap::new();
+        // Maps binding IDs to HotkeyIds and hotkey strings for the active HotkeyManager.
         let mut binding_to_hotkey: HashMap<String, HotkeyId> = HashMap::new();
         let mut hotkey_to_binding: HashMap<HotkeyId, (String, String)> = HashMap::new(); // (binding_id, hotkey_string)
+        let mut pressed_bindings: HashMap<String, String> = HashMap::new();
+        let mut next_recovery_at: Option<Instant> = None;
+        let mut logged_recovery_error = false;
+
+        #[cfg(target_os = "macos")]
+        let mut last_mono = Instant::now();
+        #[cfg(target_os = "macos")]
+        let mut last_wall = SystemTime::now();
 
         loop {
-            // Drain all pending hotkey events first so if a compound shortcut like
-            // `transcribe_with_post_process` (`shift_left+fn`) fires alongside
-            // `transcribe` (`fn`), the more specific post-process binding wins.
-            let mut batch: Vec<(String, String, HotkeyState)> = Vec::new();
-            while let Some(event) = manager.try_recv() {
-                if let Some((binding_id, hotkey_string)) = hotkey_to_binding.get(&event.id) {
-                    batch.push((binding_id.clone(), hotkey_string.clone(), event.state));
+            let mut needs_rebuild = false;
+
+            #[cfg(target_os = "macos")]
+            {
+                let mono_elapsed = last_mono.elapsed();
+                let wall_elapsed = SystemTime::now()
+                    .duration_since(last_wall)
+                    .unwrap_or(Duration::ZERO);
+                last_mono = Instant::now();
+                last_wall = SystemTime::now();
+
+                if wall_elapsed > mono_elapsed.saturating_add(SLEEP_JUMP_THRESHOLD) {
+                    info!(
+                        "Detected system sleep/wake (wall={:?}, mono={:?}); refreshing handy-keys listener",
+                        wall_elapsed, mono_elapsed
+                    );
+                    needs_rebuild = true;
                 }
             }
 
-            let has_post_process_press = batch.iter().any(|(id, _, state)| {
-                settings::is_post_process_binding(id) && *state == HotkeyState::Pressed
-            });
-            let has_post_process_release = batch.iter().any(|(id, _, state)| {
-                settings::is_post_process_binding(id) && *state == HotkeyState::Released
-            });
-
-            for (binding_id, hotkey_string, state) in batch {
-                if binding_id == "transcribe"
-                    && ((state == HotkeyState::Pressed && has_post_process_press)
-                        || (state == HotkeyState::Released && has_post_process_release))
-                {
-                    debug!(
-                        "Suppressed '{}' ({}) in favor of simultaneous 'transcribe_with_post_process'",
-                        binding_id, hotkey_string
-                    );
-                    continue;
+            if let Some(active_manager) = manager.as_ref() {
+                // Drain all pending hotkey events first so if a compound shortcut like
+                // `transcribe_with_post_process` (`shift_left+fn`) fires alongside
+                // `transcribe` (`fn`), the more specific post-process binding wins.
+                let mut batch: Vec<(String, String, HotkeyState)> = Vec::new();
+                loop {
+                    match active_manager.poll_event() {
+                        Ok(Some(event)) => {
+                            if let Some((binding_id, hotkey_string)) =
+                                hotkey_to_binding.get(&event.id)
+                            {
+                                batch.push((
+                                    binding_id.clone(),
+                                    hotkey_string.clone(),
+                                    event.state,
+                                ));
+                            }
+                        }
+                        Ok(None) => break,
+                        Err(handy_keys::Error::EventLoopNotRunning) => {
+                            warn!("handy-keys event loop stopped unexpectedly; rebuilding HotkeyManager");
+                            needs_rebuild = true;
+                            break;
+                        }
+                        Err(e) => {
+                            warn!("handy-keys poll_event error: {e}");
+                            break;
+                        }
+                    }
                 }
-                debug!(
-                    "handy-keys event: binding={}, hotkey={}, state={:?}",
-                    binding_id, hotkey_string, state
-                );
-                let is_pressed = state == HotkeyState::Pressed;
-                handle_shortcut_event(&app, &binding_id, &hotkey_string, is_pressed);
+
+                let has_post_process_press = batch.iter().any(|(id, _, state)| {
+                    settings::is_post_process_binding(id) && *state == HotkeyState::Pressed
+                });
+                let has_post_process_release = batch.iter().any(|(id, _, state)| {
+                    settings::is_post_process_binding(id) && *state == HotkeyState::Released
+                });
+
+                for (binding_id, hotkey_string, state) in batch {
+                    if binding_id == "transcribe"
+                        && ((state == HotkeyState::Pressed && has_post_process_press)
+                            || (state == HotkeyState::Released && has_post_process_release))
+                    {
+                        debug!(
+                            "Suppressed '{}' ({}) in favor of simultaneous 'transcribe_with_post_process'",
+                            binding_id, hotkey_string
+                        );
+                        continue;
+                    }
+                    debug!(
+                        "handy-keys event: binding={}, hotkey={}, state={:?}",
+                        binding_id, hotkey_string, state
+                    );
+                    let is_pressed = state == HotkeyState::Pressed;
+                    if is_pressed {
+                        pressed_bindings.insert(binding_id.clone(), hotkey_string.clone());
+                    } else {
+                        pressed_bindings.remove(&binding_id);
+                    }
+                    handle_shortcut_event(&app, &binding_id, &hotkey_string, is_pressed);
+                }
+            } else if next_recovery_at.is_some_and(|at| Instant::now() >= at) {
+                needs_rebuild = true;
+            }
+
+            if needs_rebuild {
+                Self::release_orphaned_presses(&app, &mut pressed_bindings);
+                // Drop old manager before creating a new tap so the old CGEventTap tears down first.
+                manager = None;
+                binding_to_hotkey.clear();
+                hotkey_to_binding.clear();
+
+                match Self::rebuild_manager(
+                    &registered_bindings,
+                    &mut binding_to_hotkey,
+                    &mut hotkey_to_binding,
+                ) {
+                    Ok(rebuilt) => {
+                        manager = Some(rebuilt);
+                        next_recovery_at = None;
+                        logged_recovery_error = false;
+                        info!(
+                            "handy-keys listener recovered ({} binding(s) active)",
+                            binding_to_hotkey.len()
+                        );
+                    }
+                    Err(e) => {
+                        if !logged_recovery_error {
+                            error!("Failed to recover handy-keys listener: {e}");
+                            logged_recovery_error = true;
+                        } else {
+                            debug!("Retrying handy-keys listener recovery: {e}");
+                        }
+                        next_recovery_at = Some(Instant::now() + RECOVERY_RETRY_INTERVAL);
+                    }
+                }
             }
 
             // Check for commands (non-blocking with timeout)
-            match cmd_rx.recv_timeout(std::time::Duration::from_millis(10)) {
+            match cmd_rx.recv_timeout(Duration::from_millis(10)) {
                 Ok(cmd) => match cmd {
                     ManagerCommand::Register {
                         binding_id,
                         hotkey_string,
                         response,
                     } => {
-                        let result = Self::do_register(
-                            &manager,
-                            &mut binding_to_hotkey,
-                            &mut hotkey_to_binding,
-                            &binding_id,
-                            &hotkey_string,
-                        );
+                        let result = if let Some(active_manager) = manager.as_ref() {
+                            Self::do_register(
+                                active_manager,
+                                &mut registered_bindings,
+                                &mut binding_to_hotkey,
+                                &mut hotkey_to_binding,
+                                &binding_id,
+                                &hotkey_string,
+                            )
+                        } else {
+                            Err("Shortcut listener is recovering; please retry".to_string())
+                        };
                         let _ = response.send(result);
                     }
                     ManagerCommand::Unregister {
                         binding_id,
                         response,
                     } => {
+                        pressed_bindings.remove(&binding_id);
                         let result = Self::do_unregister(
-                            &manager,
+                            manager.as_ref(),
+                            &mut registered_bindings,
                             &mut binding_to_hotkey,
                             &mut hotkey_to_binding,
                             &binding_id,
@@ -203,9 +314,56 @@ impl HandyKeysState {
         info!("handy-keys manager thread stopped");
     }
 
+    fn release_orphaned_presses(app: &AppHandle, pressed_bindings: &mut HashMap<String, String>) {
+        for (binding_id, hotkey_string) in pressed_bindings.drain() {
+            debug!(
+                "Releasing orphaned handy-keys press '{}' ({}) across listener reset",
+                binding_id, hotkey_string
+            );
+            handle_shortcut_event(app, &binding_id, &hotkey_string, false);
+        }
+    }
+
+    fn rebuild_manager(
+        registered_bindings: &HashMap<String, String>,
+        binding_to_hotkey: &mut HashMap<String, HotkeyId>,
+        hotkey_to_binding: &mut HashMap<HotkeyId, (String, String)>,
+    ) -> Result<HotkeyManager, String> {
+        let rebuilt = HotkeyManager::new_with_blocking()
+            .map_err(|e| format!("Failed to recreate HotkeyManager: {e}"))?;
+
+        for (binding_id, hotkey_string) in registered_bindings {
+            let hotkey: Hotkey = match hotkey_string.parse() {
+                Ok(h) => h,
+                Err(e) => {
+                    error!(
+                        "Skipping invalid hotkey '{}' for '{}' during recovery: {}",
+                        hotkey_string, binding_id, e
+                    );
+                    continue;
+                }
+            };
+            match rebuilt.register(hotkey) {
+                Ok(id) => {
+                    binding_to_hotkey.insert(binding_id.clone(), id);
+                    hotkey_to_binding.insert(id, (binding_id.clone(), hotkey_string.clone()));
+                }
+                Err(e) => {
+                    error!(
+                        "Failed to re-register handy-keys shortcut '{}' ({}): {}",
+                        binding_id, hotkey_string, e
+                    );
+                }
+            }
+        }
+
+        Ok(rebuilt)
+    }
+
     /// Register a hotkey
     fn do_register(
         manager: &HotkeyManager,
+        registered_bindings: &mut HashMap<String, String>,
         binding_to_hotkey: &mut HashMap<String, HotkeyId>,
         hotkey_to_binding: &mut HashMap<HotkeyId, (String, String)>,
         binding_id: &str,
@@ -219,6 +377,7 @@ impl HandyKeysState {
             .register(hotkey)
             .map_err(|e| format!("Failed to register hotkey: {}", e))?;
 
+        registered_bindings.insert(binding_id.to_string(), hotkey_string.to_string());
         binding_to_hotkey.insert(binding_id.to_string(), id);
         hotkey_to_binding.insert(id, (binding_id.to_string(), hotkey_string.to_string()));
 
@@ -231,15 +390,19 @@ impl HandyKeysState {
 
     /// Unregister a hotkey
     fn do_unregister(
-        manager: &HotkeyManager,
+        manager: Option<&HotkeyManager>,
+        registered_bindings: &mut HashMap<String, String>,
         binding_to_hotkey: &mut HashMap<String, HotkeyId>,
         hotkey_to_binding: &mut HashMap<HotkeyId, (String, String)>,
         binding_id: &str,
     ) -> Result<(), String> {
+        registered_bindings.remove(binding_id);
         if let Some(id) = binding_to_hotkey.remove(binding_id) {
-            manager
-                .unregister(id)
-                .map_err(|e| format!("Failed to unregister hotkey: {}", e))?;
+            if let Some(manager) = manager {
+                manager
+                    .unregister(id)
+                    .map_err(|e| format!("Failed to unregister hotkey: {}", e))?;
+            }
             hotkey_to_binding.remove(&id);
             debug!("Unregistered handy-keys shortcut: {}", binding_id);
         }

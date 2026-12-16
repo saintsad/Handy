@@ -17,10 +17,14 @@ import type {
 } from "./types";
 import { renderWebConsoleHtml } from "./ui";
 
-export function loadConfigFromEnv(overrides?: Partial<ServerConfig>): ServerConfig {
+export function loadConfigFromEnv(
+  overrides?: Partial<ServerConfig>,
+): ServerConfig {
   const providerRaw = (process.env.LLM_PROVIDER || "none").toLowerCase();
   const llmProvider: LlmProviderKind =
-    providerRaw === "ollama" || providerRaw === "openai" || providerRaw === "gemini"
+    providerRaw === "ollama" ||
+    providerRaw === "openai" ||
+    providerRaw === "gemini"
       ? providerRaw
       : "none";
 
@@ -30,11 +34,18 @@ export function loadConfigFromEnv(overrides?: Partial<ServerConfig>): ServerConf
     dataDir: overrides?.dataDir ?? resolve(process.env.DATA_DIR || "./data"),
     apiToken: overrides?.apiToken ?? (process.env.API_TOKEN || "").trim(),
     llmProvider: overrides?.llmProvider ?? llmProvider,
-    llmBaseUrl: overrides?.llmBaseUrl ?? (process.env.LLM_BASE_URL || "").trim(),
+    llmBaseUrl:
+      overrides?.llmBaseUrl ?? (process.env.LLM_BASE_URL || "").trim(),
     llmApiKey: overrides?.llmApiKey ?? (process.env.LLM_API_KEY || "").trim(),
     llmModel: overrides?.llmModel ?? (process.env.LLM_MODEL || "").trim(),
-    shortTermModel: overrides?.shortTermModel ?? (process.env.SHORT_TERM_MODEL || "").trim(),
-    embeddingModel: overrides?.embeddingModel ?? (process.env.EMBEDDING_MODEL || "").trim(),
+    shortTermModel:
+      overrides?.shortTermModel ?? (process.env.SHORT_TERM_MODEL || "").trim(),
+    consolidationModel:
+      overrides?.consolidationModel ??
+      (process.env.CONSOLIDATION_MODEL || "").trim(),
+    sttModel: overrides?.sttModel ?? (process.env.STT_MODEL || "").trim(),
+    embeddingModel:
+      overrides?.embeddingModel ?? (process.env.EMBEDDING_MODEL || "").trim(),
   };
 }
 
@@ -95,7 +106,7 @@ export function createApp(config: ServerConfig) {
   const engine = new DigitalSelfEngine(store, llm);
   const apkPath = resolve(
     import.meta.dir,
-    "../../mobile-android/app/build/outputs/apk/debug/app-debug.apk"
+    "../../mobile-android/app/build/outputs/apk/debug/app-debug.apk",
   );
 
   const handler = async (req: Request): Promise<Response> => {
@@ -109,21 +120,28 @@ export function createApp(config: ServerConfig) {
     if (req.method === "GET" && path === "/") {
       const lanUrls = getLanUrls(config.port);
       const hasApk = existsSync(apkPath);
-      return new Response(renderWebConsoleHtml(Boolean(config.apiToken), lanUrls, hasApk), {
-        status: 200,
-        headers: { "Content-Type": "text/html; charset=utf-8" },
-      });
+      return new Response(
+        renderWebConsoleHtml(Boolean(config.apiToken), lanUrls, hasApk),
+        {
+          status: 200,
+          headers: { "Content-Type": "text/html; charset=utf-8" },
+        },
+      );
     }
 
     if (req.method === "GET" && path === "/download/android.apk") {
       if (!existsSync(apkPath)) {
-        return errorResponse("Android APK not built yet at mobile-android/app/build/outputs/apk/debug/app-debug.apk", 404);
+        return errorResponse(
+          "Android APK not built yet at mobile-android/app/build/outputs/apk/debug/app-debug.apk",
+          404,
+        );
       }
       return new Response(Bun.file(apkPath), {
         status: 200,
         headers: {
           "Content-Type": "application/vnd.android.package-archive",
-          "Content-Disposition": 'attachment; filename="handy-digital-self.apk"',
+          "Content-Disposition":
+            'attachment; filename="handy-digital-self.apk"',
           ...corsHeaders(),
         },
       });
@@ -135,6 +153,13 @@ export function createApp(config: ServerConfig) {
         service: "digital-self-server",
         llm_provider: config.llmProvider,
         llm_configured: llm.isConfigured(),
+        models: {
+          llm: config.llmModel || null,
+          short_term: llm.getShortTermModel() || null,
+          consolidation: llm.getConsolidationModel() || null,
+          stt: llm.getSttModel() || null,
+          embedding: config.embeddingModel || null,
+        },
         lan_urls: getLanUrls(config.port),
         apk_available: existsSync(apkPath),
         stats: store.getStats(),
@@ -142,7 +167,10 @@ export function createApp(config: ServerConfig) {
     }
 
     if (path.startsWith("/api/") && !isAuthorized(req, config.apiToken, url)) {
-      return errorResponse("Unauthorized: invalid or missing Bearer token.", 401);
+      return errorResponse(
+        "Unauthorized: invalid or missing Bearer token.",
+        401,
+      );
     }
 
     if (req.method === "GET" && path === "/api/v1/events") {
@@ -152,7 +180,11 @@ export function createApp(config: ServerConfig) {
         start(controller) {
           const sendSnapshot = (payload: unknown) => {
             try {
-              controller.enqueue(encoder.encode(`event: progress\ndata: ${JSON.stringify(payload)}\n\n`));
+              controller.enqueue(
+                encoder.encode(
+                  `event: progress\ndata: ${JSON.stringify(payload)}\n\n`,
+                ),
+              );
             } catch {
               // Stream closed
             }
@@ -202,7 +234,9 @@ export function createApp(config: ServerConfig) {
         const query = url.searchParams.get("q") || undefined;
         const mode = url.searchParams.get("mode") || undefined;
         const onlyPending = url.searchParams.get("only_pending") === "true";
-        return jsonResponse(store.listVoiceLogs(limit, offset, query, mode, onlyPending));
+        return jsonResponse(
+          store.listVoiceLogs(limit, offset, query, mode, onlyPending),
+        );
       }
 
       if (req.method === "DELETE" && path.startsWith("/api/v1/logs/")) {
@@ -233,17 +267,28 @@ export function createApp(config: ServerConfig) {
       }
 
       if (req.method === "POST" && path === "/api/v1/synthesize/start") {
-        const body = await readJsonBody<{ batch_limit?: number; drain_all?: boolean }>(req);
-        const limit = typeof body.batch_limit === "number" ? body.batch_limit : 40;
-        const drainAll = body.drain_all !== undefined ? Boolean(body.drain_all) : true;
+        const body = await readJsonBody<{
+          batch_limit?: number;
+          drain_all?: boolean;
+        }>(req);
+        const limit =
+          typeof body.batch_limit === "number" ? body.batch_limit : 40;
+        const drainAll =
+          body.drain_all !== undefined ? Boolean(body.drain_all) : true;
         return jsonResponse(engine.startBackgroundSynthesis(limit, drainAll));
       }
 
       if (req.method === "POST" && path === "/api/v1/synthesize") {
-        const body = await readJsonBody<{ batch_limit?: number; drain_all?: boolean }>(req);
-        const limit = typeof body.batch_limit === "number" ? body.batch_limit : 40;
+        const body = await readJsonBody<{
+          batch_limit?: number;
+          drain_all?: boolean;
+        }>(req);
+        const limit =
+          typeof body.batch_limit === "number" ? body.batch_limit : 40;
         return jsonResponse(
-          await engine.synthesizePending(limit, { drainAll: Boolean(body.drain_all) })
+          await engine.synthesizePending(limit, {
+            drainAll: Boolean(body.drain_all),
+          }),
         );
       }
 
@@ -261,16 +306,21 @@ export function createApp(config: ServerConfig) {
             audioBase64: body.audio_base64,
             mimeType: body.mime_type,
             language: body.language,
-          })
+          }),
         );
       }
 
       if (req.method === "POST" && path === "/api/v1/ask") {
-        const body = await readJsonBody<{ question?: string; mode?: JarvisMode }>(req);
+        const body = await readJsonBody<{
+          question?: string;
+          mode?: JarvisMode;
+        }>(req);
         if (!body.question?.trim()) {
           return errorResponse("'question' is required.");
         }
-        return jsonResponse(await engine.ask(body.question, body.mode ?? "recall"));
+        return jsonResponse(
+          await engine.ask(body.question, body.mode ?? "recall"),
+        );
       }
 
       if (req.method === "POST" && path === "/api/v1/chat") {
@@ -293,7 +343,7 @@ export function createApp(config: ServerConfig) {
             saveToMemory: Boolean(body.save_to_memory),
             deviceId: body.device_id,
             platform: body.platform,
-          })
+          }),
         );
       }
 
@@ -307,7 +357,10 @@ export function createApp(config: ServerConfig) {
           return errorResponse("'persona_markdown' string is required.");
         }
         store.writePersonaMarkdown(body.persona_markdown);
-        return jsonResponse({ ok: true, persona_markdown: store.readPersonaMarkdown() });
+        return jsonResponse({
+          ok: true,
+          persona_markdown: store.readPersonaMarkdown(),
+        });
       }
 
       if (req.method === "GET" && path === "/api/v1/dictionary") {
@@ -376,7 +429,8 @@ export function createApp(config: ServerConfig) {
           notes?: string | null;
         }>(req);
         const entry = store.updateCorrectionEntry(id, body);
-        if (!entry) return errorResponse(`Dictionary entry '${id}' not found.`, 404);
+        if (!entry)
+          return errorResponse(`Dictionary entry '${id}' not found.`, 404);
         return jsonResponse({ entry });
       }
 
@@ -384,7 +438,8 @@ export function createApp(config: ServerConfig) {
         const id = decodeURIComponent(path.slice("/api/v1/dictionary/".length));
         if (!id) return errorResponse("Missing dictionary entry id.", 400);
         const deleted = store.deleteCorrectionEntry(id);
-        if (!deleted) return errorResponse(`Dictionary entry '${id}' not found.`, 404);
+        if (!deleted)
+          return errorResponse(`Dictionary entry '${id}' not found.`, 404);
         return jsonResponse({ ok: true, id });
       }
 
@@ -401,12 +456,14 @@ export function createApp(config: ServerConfig) {
           store.setSpellcheckSettings({
             auto_collect_enabled: body.auto_collect_enabled,
             auto_collect_every: body.auto_collect_every,
-          })
+          }),
         );
       }
 
       if (req.method === "GET" && path === "/api/v1/correction-candidates") {
-        const statusParam = (url.searchParams.get("status") || "pending") as CandidateStatus | "all";
+        const statusParam = (url.searchParams.get("status") || "pending") as
+          | CandidateStatus
+          | "all";
         const limit = Number(url.searchParams.get("limit") || 100);
         return jsonResponse({
           candidates: store.listCorrectionCandidates(statusParam, limit),
@@ -445,7 +502,10 @@ export function createApp(config: ServerConfig) {
         });
       }
 
-      if (req.method === "POST" && path === "/api/v1/correction-candidates/analyze") {
+      if (
+        req.method === "POST" &&
+        path === "/api/v1/correction-candidates/analyze"
+      ) {
         const body = await readJsonBody<{
           log_ids?: number[];
           limit?: number;
@@ -464,18 +524,28 @@ export function createApp(config: ServerConfig) {
         return jsonResponse(result);
       }
 
-      if (req.method === "POST" && path === "/api/v1/correction-candidates/bulk-resolve") {
+      if (
+        req.method === "POST" &&
+        path === "/api/v1/correction-candidates/bulk-resolve"
+      ) {
         const body = await readJsonBody<{
           ids?: number[];
           action?: "approve" | "ignore";
         }>(req);
-        if (!Array.isArray(body.ids) || (body.action !== "approve" && body.action !== "ignore")) {
-          return errorResponse("'ids' array and valid 'action' ('approve' | 'ignore') are required.");
+        if (
+          !Array.isArray(body.ids) ||
+          (body.action !== "approve" && body.action !== "ignore")
+        ) {
+          return errorResponse(
+            "'ids' array and valid 'action' ('approve' | 'ignore') are required.",
+          );
         }
         let resolved = 0;
         for (const id of body.ids) {
           try {
-            store.resolveCorrectionCandidate(Number(id), { action: body.action });
+            store.resolveCorrectionCandidate(Number(id), {
+              action: body.action,
+            });
             resolved++;
           } catch {
             // Skip missing id
@@ -495,7 +565,7 @@ export function createApp(config: ServerConfig) {
       ) {
         const inner = path.slice(
           "/api/v1/correction-candidates/".length,
-          path.length - "/resolve".length
+          path.length - "/resolve".length,
         );
         const id = Number(inner);
         if (!Number.isInteger(id) || id <= 0) {
@@ -541,6 +611,6 @@ if (import.meta.main) {
     fetch: handler,
   });
   console.log(
-    `[digital-self-server] listening on http://${server.hostname}:${server.port} (dataDir=${config.dataDir}, llm=${config.llmProvider})`
+    `[digital-self-server] listening on http://${server.hostname}:${server.port} (dataDir=${config.dataDir}, llm=${config.llmProvider})`,
   );
 }

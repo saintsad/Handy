@@ -3,6 +3,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DigitalSelfStore } from "./db";
 import { LlmGateway, type LlmChatMessage } from "./llm";
+import { applyPersonaPatch, formatPersonaForPatchPrompt } from "./personaPatch";
 import type {
   AnalyzeCorrectionsResult,
   AnalyzedCandidateItem,
@@ -54,7 +55,9 @@ function parseJsonObjectFromLlm(raw: string): ExtractedFragmentJson | null {
 }
 
 /** Deterministic local extraction when no LLM is configured yet. */
-function heuristicExtract(log: VoiceLogRecord): Required<ExtractedFragmentJson> {
+function heuristicExtract(
+  log: VoiceLogRecord,
+): Required<ExtractedFragmentJson> {
   const text = effectiveText(log);
   const words = text.split(/\s+/).filter((w) => w.length >= 2);
   const keywords = Array.from(new Set(words.slice(0, 6)));
@@ -67,7 +70,9 @@ function heuristicExtract(log: VoiceLogRecord): Required<ExtractedFragmentJson> 
     category = "values";
     tier = "core";
     importance = 8;
-  } else if (/(프로젝트|개발|서버|안드로이드|앱|코드|기획|작업|회의)/.test(text)) {
+  } else if (
+    /(프로젝트|개발|서버|안드로이드|앱|코드|기획|작업|회의)/.test(text)
+  ) {
     category = "work_project";
     tier = "standard";
     importance = 7;
@@ -96,10 +101,16 @@ function heuristicExtract(log: VoiceLogRecord): Required<ExtractedFragmentJson> 
   };
 }
 
-function buildHeuristicPersonaUpdate(currentPersona: string, logs: VoiceLogRecord[]): string {
+function buildHeuristicPersonaUpdate(
+  currentPersona: string,
+  logs: VoiceLogRecord[],
+): string {
   const additions = logs
     .slice(-10)
-    .map((l) => `- [${l.local_date} ${l.local_time} | ${l.platform}/${l.mode}] ${effectiveText(l)}`);
+    .map(
+      (l) =>
+        `- [${l.local_date} ${l.local_time} | ${l.platform}/${l.mode}] ${effectiveText(l)}`,
+    );
 
   const marker = "## Recent Captured Notes (Offline Sync)";
   const cleanBase = currentPersona.split(marker)[0].trimEnd();
@@ -143,7 +154,7 @@ export class DigitalSelfEngine {
 
   constructor(
     public readonly store: DigitalSelfStore,
-    public readonly llm: LlmGateway
+    public readonly llm: LlmGateway,
   ) {
     const stats = this.store.getStats();
     this.progress = {
@@ -236,9 +247,14 @@ export class DigitalSelfEngine {
         spellCfg.unanalyzed_logs >= spellCfg.auto_collect_every
       ) {
         this.autoSpellcheckRunning = true;
-        void this.analyzeLogsForCorrections({ limit: spellCfg.auto_collect_every })
+        void this.analyzeLogsForCorrections({
+          limit: spellCfg.auto_collect_every,
+        })
           .catch((err) => {
-            console.error("[spellcheck-auto-collect] background run failed:", err);
+            console.error(
+              "[spellcheck-auto-collect] background run failed:",
+              err,
+            );
           })
           .finally(() => {
             this.autoSpellcheckRunning = false;
@@ -255,7 +271,10 @@ export class DigitalSelfEngine {
     };
   }
 
-  public startBackgroundSynthesis(batchLimit = 40, drainAll = true): {
+  public startBackgroundSynthesis(
+    batchLimit = 40,
+    drainAll = true,
+  ): {
     started: boolean;
   } & ProgressSnapshot {
     if (this.progress.running) {
@@ -269,7 +288,7 @@ export class DigitalSelfEngine {
 
   public async synthesizePending(
     batchLimit = 40,
-    options?: { drainAll?: boolean }
+    options?: { drainAll?: boolean },
   ): Promise<SynthesizeResult> {
     if (this.progress.running) {
       throw new Error("Synthesis is already in progress.");
@@ -296,7 +315,9 @@ export class DigitalSelfEngine {
       };
     }
 
-    const totalBatches = drainAll ? Math.max(1, Math.ceil(initialStats.pending_logs / batchLimit)) : 1;
+    const totalBatches = drainAll
+      ? Math.max(1, Math.ceil(initialStats.pending_logs / batchLimit))
+      : 1;
     const overallTarget = drainAll
       ? initialStats.pending_logs
       : Math.min(initialStats.pending_logs, batchLimit);
@@ -331,7 +352,9 @@ export class DigitalSelfEngine {
 
         const batchStartedAt = Date.now();
         const currentPersona = this.store.readPersonaMarkdown();
-        const existingMap = this.store.getExistingFragmentStatusMap(pending.map((l) => l.id));
+        const existingMap = this.store.getExistingFragmentStatusMap(
+          pending.map((l) => l.id),
+        );
         const toEnrich = pending.filter((l) => !existingMap.get(l.id));
         const reusedInBatch = pending.length - toEnrich.length;
         const shortTermModel = this.llm.getShortTermModel();
@@ -374,7 +397,7 @@ export class DigitalSelfEngine {
                   },
                 ],
                 0.2,
-                { modelOverride: shortTermModel, disableThinking: true }
+                { modelOverride: shortTermModel, disableThinking: true },
               );
               if (llmRes) {
                 providerLabel = llmRes.provider;
@@ -385,19 +408,30 @@ export class DigitalSelfEngine {
                     summary: parsed.summary,
                     facts: Array.isArray(parsed.facts) ? parsed.facts : [text],
                     emotion: parsed.emotion ?? null,
-                    preferences: Array.isArray(parsed.preferences) ? parsed.preferences : [],
-                    keywords: Array.isArray(parsed.keywords) ? parsed.keywords : [],
+                    preferences: Array.isArray(parsed.preferences)
+                      ? parsed.preferences
+                      : [],
+                    keywords: Array.isArray(parsed.keywords)
+                      ? parsed.keywords
+                      : [],
                     category: parsed.category || "general",
-                    importance: typeof parsed.importance === "number" ? parsed.importance : 5,
+                    importance:
+                      typeof parsed.importance === "number"
+                        ? parsed.importance
+                        : 5,
                     memory_tier:
-                      parsed.memory_tier === "core" || parsed.memory_tier === "volatile"
+                      parsed.memory_tier === "core" ||
+                      parsed.memory_tier === "volatile"
                         ? parsed.memory_tier
                         : "standard",
                   };
                 }
               }
             } catch (err) {
-              console.warn(`[synthesize] fragment extraction fallback for log ${log.id}:`, err);
+              console.warn(
+                `[synthesize] fragment extraction fallback for log ${log.id}:`,
+                err,
+              );
             }
           }
 
@@ -407,7 +441,10 @@ export class DigitalSelfEngine {
               const embedInput = `${meta.summary}\nCategory: ${meta.category}\nFacts: ${meta.facts.join("; ")}\nText: ${text}`;
               embedding = await this.llm.embed(embedInput);
             } catch (err) {
-              console.warn(`[synthesize] embedding skipped for log ${log.id}:`, err);
+              console.warn(
+                `[synthesize] embedding skipped for log ${log.id}:`,
+                err,
+              );
             }
           }
 
@@ -449,43 +486,85 @@ export class DigitalSelfEngine {
           last_message: `배치 ${batchNumber}: persona.md 통합 반영 중...`,
         });
 
-        let updatedPersona = buildHeuristicPersonaUpdate(currentPersona, pending);
+        let updatedPersona = buildHeuristicPersonaUpdate(
+          currentPersona,
+          pending,
+        );
         let digestMarkdown = `Synthesized ${pending.length} voice logs locally.`;
 
         if (this.llm.isConfigured()) {
           try {
+            const fragmentsMap = this.store.getFragmentsByVoiceLogIds(
+              pending.map((l) => l.id),
+            );
             const logsBlock = pending
-              .map(
-                (l) =>
-                  `- [${l.local_date} ${l.local_time} | ${l.platform} | ${l.mode} | app=${l.active_app ?? "unknown"}] ${effectiveText(l)}`
-              )
+              .map((l) => {
+                const raw = effectiveText(l);
+                const frag = fragmentsMap.get(l.id);
+                const header = `[${l.local_date} ${l.local_time} | ${l.platform}/${l.mode}]`;
+                if (frag && raw.length > 180) {
+                  const factsStr =
+                    frag.facts.length > 0
+                      ? ` | facts: ${frag.facts.join("; ")}`
+                      : "";
+                  return `- ${header} [${frag.category} imp=${frag.importance}] ${frag.summary}${factsStr}`;
+                }
+                return `- ${header} ${raw}`;
+              })
               .join("\n");
+
+            const indexedPersona = formatPersonaForPatchPrompt(currentPersona);
+            const consolidationModel = this.llm.getConsolidationModel();
             const synthRes = await this.llm.complete(
               [
                 {
                   role: "system",
                   content: [
-                    "You maintain the user's living Digital Self profile (`persona.md`).",
-                    "Merge the new spoken voice logs into the existing Markdown profile cleanly without losing durable facts.",
-                    "Keep the exact section headings (`## Identity & Core Context`, `## Core Values & Decision Principles`, `## Interests, Tastes & Curiosities`, `## Active Projects & Work Context`, `## Communication Style & Preferences`, `## Goals & Open Questions`, `## AI Collaboration Guidelines`).",
-                    "Write in the primary language of the user's logs (Korean if logs are in Korean). Return ONLY the updated Markdown starting with `---\\nschema: digital-self/v1\\n---`.",
+                    "You maintain the user's living Digital Self profile (`persona.md`) via minimal incremental JSON patches.",
+                    "NEVER rewrite or echo the entire document. Output ONLY valid JSON:",
+                    '{"ops":[{"op":"add","section":"Section Name","text":"- concise bullet"},{"op":"replace","id":12,"text":"- merged concise bullet"},{"op":"remove","id":99}]}',
+                    "Rules:",
+                    '1. Only add genuinely new, durable traits/projects/preferences/goals. If logs have no durable persona signal, return {"ops":[]}.',
+                    "2. Prefer `replace` on an existing `[id]` to update/consolidate related facts rather than creating duplicate bullets.",
+                    "3. Keep each bullet concise (1-2 sentences, in Korean if logs are in Korean).",
+                    "4. If `## Recent Captured Notes (Offline Sync)` items are now consolidated or superseded, remove their `[id]`s.",
                   ].join("\n"),
                 },
                 {
                   role: "user",
-                  content: `=== CURRENT PERSONA.MD ===\n${currentPersona}\n\n=== NEW VOICE LOGS (${pending.length}) ===\n${logsBlock}`,
+                  content: `=== CURRENT PERSONA.MD (INDEXED) ===\n${indexedPersona}\n\n=== NEW VOICE LOGS (${pending.length}) ===\n${logsBlock}`,
                 },
               ],
-              0.3
+              0.2,
+              { modelOverride: consolidationModel, disableThinking: true },
             );
             if (synthRes?.text) {
               providerLabel = synthRes.provider;
               modelName = synthRes.model;
-              updatedPersona = synthRes.text;
-              digestMarkdown = `Synthesized ${pending.length} logs using ${providerLabel}/${modelName}.`;
+              const patchResult = applyPersonaPatch(
+                currentPersona,
+                synthRes.text,
+              );
+              updatedPersona = patchResult.markdown;
+              if (
+                !patchResult.parsedJson &&
+                !patchResult.usedFullRewriteFallback
+              ) {
+                console.warn(
+                  "[synthesize] persona patch JSON parse failed, keeping existing persona.md",
+                );
+              } else {
+                console.log(
+                  `[synthesize] persona patch applied=${patchResult.appliedOps} fallback=${patchResult.usedFullRewriteFallback}`,
+                );
+              }
+              digestMarkdown = `Synthesized ${pending.length} logs using ${providerLabel}/${modelName} (ops=${patchResult.appliedOps}).`;
             }
           } catch (err) {
-            console.warn("[synthesize] persona LLM merge failed, using heuristic update:", err);
+            console.warn(
+              "[synthesize] persona LLM merge failed, using heuristic update:",
+              err,
+            );
           }
         }
 
@@ -504,7 +583,7 @@ export class DigitalSelfEngine {
         const remainingPending = this.store.getStats().pending_logs;
         const elapsedSec = ((Date.now() - batchStartedAt) / 1000).toFixed(1);
         console.log(
-          `[synthesize] batch ${batchNumber} processed ${pending.length} logs (${toEnrich.length} newly extracted, ${reusedInBatch} reused) in ${elapsedSec}s; remaining=${remainingPending}`
+          `[synthesize] batch ${batchNumber} processed ${pending.length} logs (${toEnrich.length} newly extracted, ${reusedInBatch} reused) in ${elapsedSec}s; remaining=${remainingPending}`,
         );
 
         lastResult = {
@@ -579,11 +658,11 @@ export class DigitalSelfEngine {
         const rms = sampleCount > 0 ? Math.sqrt(sumSq / sampleCount) : 0;
         writeFileSync(join(this.store.dataDir, "last_stt.wav"), buf);
         console.log(
-          `[transcribe] received WAV bytes=${buf.length} samples=${sampleCount} maxAbs=${maxAbs} rms=${rms.toFixed(1)}`
+          `[transcribe] received WAV bytes=${buf.length} samples=${sampleCount} maxAbs=${maxAbs} rms=${rms.toFixed(1)}`,
         );
         if (maxAbs < 200 || rms < 25) {
           console.log(
-            `[transcribe] rejected silent WAV (samples=${sampleCount}, maxAbs=${maxAbs}, rms=${rms.toFixed(1)})`
+            `[transcribe] rejected silent WAV (samples=${sampleCount}, maxAbs=${maxAbs}, rms=${rms.toFixed(1)})`,
           );
           return {
             text: "",
@@ -597,12 +676,14 @@ export class DigitalSelfEngine {
     const res = await this.llm.transcribeAudio(
       clean,
       mimeType,
-      params.language || "ko"
+      params.language || "ko",
     );
     if (!res) {
       throw new Error("Server LLM is not configured for audio transcription.");
     }
-    console.log(`[transcribe] model=${res.model} text=${JSON.stringify(res.text)}`);
+    console.log(
+      `[transcribe] model=${res.model} text=${JSON.stringify(res.text)}`,
+    );
     return {
       text: res.text,
       provider: res.provider,
@@ -610,21 +691,33 @@ export class DigitalSelfEngine {
     };
   }
 
-  public async ask(question: string, mode: JarvisMode = "recall"): Promise<AskResult> {
+  public async ask(
+    question: string,
+    mode: JarvisMode = "recall",
+  ): Promise<AskResult> {
     const trimmed = question.trim();
     if (!trimmed) {
       throw new Error("Question cannot be empty.");
     }
 
-    const { systemPrompt, userContext, usedMemories, usedLogsCount } = await this.buildRagContext(trimmed, mode);
+    const { systemPrompt, userContext, usedMemories, usedLogsCount } =
+      await this.buildRagContext(trimmed, mode);
 
     if (this.llm.isConfigured()) {
+      const recallOptions =
+        mode === "recall"
+          ? {
+              modelOverride: this.llm.getShortTermModel(),
+              disableThinking: true,
+            }
+          : undefined;
       const llmRes = await this.llm.complete(
         [
           { role: "system", content: systemPrompt },
           { role: "user", content: userContext },
         ],
-        mode === "recall" ? 0.2 : 0.5
+        mode === "recall" ? 0.2 : 0.5,
+        recallOptions,
       );
       if (llmRes?.text) {
         return {
@@ -639,7 +732,12 @@ export class DigitalSelfEngine {
       }
     }
 
-    const offlineAnswer = this.formatOfflineAnswer(trimmed, mode, usedMemories, usedLogsCount);
+    const offlineAnswer = this.formatOfflineAnswer(
+      trimmed,
+      mode,
+      usedMemories,
+      usedLogsCount,
+    );
     return {
       question: trimmed,
       answer: offlineAnswer,
@@ -667,7 +765,8 @@ export class DigitalSelfEngine {
     }
 
     const priorHistory = this.store.getChatHistory(sessionId, 10);
-    const { systemPrompt, userContext, usedMemories, usedLogsCount } = await this.buildRagContext(trimmed, mode);
+    const { systemPrompt, userContext, usedMemories, usedLogsCount } =
+      await this.buildRagContext(trimmed, mode);
 
     let answer: string;
     let provider = "offline-retrieval";
@@ -679,16 +778,37 @@ export class DigitalSelfEngine {
         ...priorHistory.map((m) => ({ role: m.role, content: m.content })),
         { role: "user", content: userContext },
       ];
-      const llmRes = await this.llm.complete(messages, mode === "recall" ? 0.2 : 0.55);
+      const recallOptions =
+        mode === "recall"
+          ? {
+              modelOverride: this.llm.getShortTermModel(),
+              disableThinking: true,
+            }
+          : undefined;
+      const llmRes = await this.llm.complete(
+        messages,
+        mode === "recall" ? 0.2 : 0.55,
+        recallOptions,
+      );
       if (llmRes?.text) {
         answer = llmRes.text;
         provider = llmRes.provider;
         model = llmRes.model;
       } else {
-        answer = this.formatOfflineAnswer(trimmed, mode, usedMemories, usedLogsCount);
+        answer = this.formatOfflineAnswer(
+          trimmed,
+          mode,
+          usedMemories,
+          usedLogsCount,
+        );
       }
     } else {
-      answer = this.formatOfflineAnswer(trimmed, mode, usedMemories, usedLogsCount);
+      answer = this.formatOfflineAnswer(
+        trimmed,
+        mode,
+        usedMemories,
+        usedLogsCount,
+      );
     }
 
     this.store.appendChatMessage(sessionId, "user", mode, trimmed);
@@ -788,7 +908,11 @@ export class DigitalSelfEngine {
 
     const coreText =
       coreMemories.length > 0
-        ? coreMemories.map((m) => `- [${m.category} | imp=${m.importance}/10] ${m.summary}`).join("\n")
+        ? coreMemories
+            .map(
+              (m) => `- [${m.category} | imp=${m.importance}/10] ${m.summary}`,
+            )
+            .join("\n")
         : "(No core memories yet)";
 
     const memText =
@@ -798,7 +922,7 @@ export class DigitalSelfEngine {
               (item) =>
                 `- [${item.fragment.category} | ${item.fragment.memory_tier} | score=${item.final_score.toFixed(2)}] ${
                   item.fragment.summary
-                }${item.fragment.facts.length > 0 ? ` (facts: ${item.fragment.facts.join("; ")})` : ""}`
+                }${item.fragment.facts.length > 0 ? ` (facts: ${item.fragment.facts.join("; ")})` : ""}`,
             )
             .join("\n")
         : "(No structured memories yet)";
@@ -808,7 +932,7 @@ export class DigitalSelfEngine {
         ? relevantLogs
             .map(
               (l) =>
-                `- [${l.local_date} ${l.local_time} | ${l.platform}/${l.mode}] ${effectiveText(l)}`
+                `- [${l.local_date} ${l.local_time} | ${l.platform}/${l.mode}] ${effectiveText(l)}`,
             )
             .join("\n")
         : "(No voice logs yet)";
@@ -912,7 +1036,9 @@ export class DigitalSelfEngine {
       };
     }
 
-    const dbIdsToMark = targetItems.filter((t) => t.fromDb).map((t) => t.log_id);
+    const dbIdsToMark = targetItems
+      .filter((t) => t.fromDb)
+      .map((t) => t.log_id);
     let queuedCount = 0;
     let skippedExisting = 0;
     const results: AnalyzedLogResult[] = [];
@@ -949,7 +1075,7 @@ export class DigitalSelfEngine {
           log_id: t.log_id,
           raw_text: t.raw_text,
           current_text: t.reference_text,
-        }))
+        })),
       );
 
       const messages: LlmChatMessage[] = [
@@ -991,7 +1117,9 @@ export class DigitalSelfEngine {
 
         for (const target of targetItems) {
           const matched = byId.get(target.log_id);
-          const correctedText = (matched?.corrected_text || target.reference_text).trim();
+          const correctedText = (
+            matched?.corrected_text || target.reference_text
+          ).trim();
           const analyzedCandidates: AnalyzedCandidateItem[] = [];
 
           for (const rawCand of matched?.candidates ?? []) {
@@ -1000,7 +1128,8 @@ export class DigitalSelfEngine {
             if (!wrong || !correct || wrong === correct) continue;
 
             const mode: MatchMode =
-              rawCand.suggested_mode === "exact" || rawCand.suggested_mode === "regex"
+              rawCand.suggested_mode === "exact" ||
+              rawCand.suggested_mode === "regex"
                 ? rawCand.suggested_mode
                 : "jamo_fuzzy";
             const confidence: CandidateConfidence =
@@ -1008,7 +1137,8 @@ export class DigitalSelfEngine {
                 ? rawCand.confidence
                 : "medium";
             const category: CandidateCategory =
-              rawCand.category === "proper_noun" || rawCand.category === "spacing_grammar"
+              rawCand.category === "proper_noun" ||
+              rawCand.category === "spacing_grammar"
                 ? rawCand.category
                 : "typo";
             const reason = rawCand.reason?.trim() || null;
@@ -1029,7 +1159,10 @@ export class DigitalSelfEngine {
               if (enqueued.queued) {
                 queued = true;
                 queuedCount++;
-              } else if (enqueued.reason === "already_in_dictionary" || enqueued.reason === "ignored") {
+              } else if (
+                enqueued.reason === "already_in_dictionary" ||
+                enqueued.reason === "ignored"
+              ) {
                 skippedExisting++;
               }
             }
@@ -1062,10 +1195,18 @@ export class DigitalSelfEngine {
           const refTokens = target.reference_text.split(/\s+/);
           if (rawTokens.length === refTokens.length) {
             for (let i = 0; i < rawTokens.length; i++) {
-              const w = rawTokens[i].replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
-              const c = refTokens[i].replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+              const w = rawTokens[i].replace(
+                /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu,
+                "",
+              );
+              const c = refTokens[i].replace(
+                /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu,
+                "",
+              );
               if (w && c && w !== c) {
-                const mode: MatchMode = /[\uac00-\ud7a3]/.test(w) ? "jamo_fuzzy" : "exact";
+                const mode: MatchMode = /[\uac00-\ud7a3]/.test(w)
+                  ? "jamo_fuzzy"
+                  : "exact";
                 const enqueued = this.store.enqueueCorrectionCandidate({
                   wrong: w,
                   correct: c,
@@ -1119,15 +1260,22 @@ export class DigitalSelfEngine {
     query: string,
     mode: JarvisMode,
     usedMemories: AskResult["used_memories"],
-    usedLogsCount: number
+    usedLogsCount: number,
   ): string {
-    const modeLabel = mode === "care" ? "자비스 케어(오프라인 검색)" : mode === "copilot" ? "코파일럿" : "기억 회상";
+    const modeLabel =
+      mode === "care"
+        ? "자비스 케어(오프라인 검색)"
+        : mode === "copilot"
+          ? "코파일럿"
+          : "기억 회상";
     if (usedMemories.length === 0 && usedLogsCount === 0) {
       return `[${modeLabel}] 아직 저장된 음성 기록이나 기억 파편이 없습니다. 먼저 생각이나 메모를 기록하고 '학습/통합(Synthesize)'을 눌러보세요.`;
     }
     const bullets = usedMemories
       .slice(0, 5)
-      .map((m, idx) => `${idx + 1}. [${m.category}/${m.memory_tier}] ${m.summary}`)
+      .map(
+        (m, idx) => `${idx + 1}. [${m.category}/${m.memory_tier}] ${m.summary}`,
+      )
       .join("\n");
     return [
       `[${modeLabel}] 현재 LLM 프로바이더가 'none'(오프라인 테스트 모드)으로 설정되어 있어, 로컬 검색 결과만 요약해 드립니다.`,

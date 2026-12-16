@@ -1,5 +1,11 @@
 export type VoiceCaptureMode = "dictation" | "post_process" | "thought_capture";
-export type PlatformKind = "android" | "ios" | "macos" | "windows" | "linux" | "web";
+export type PlatformKind =
+  | "android"
+  | "ios"
+  | "macos"
+  | "windows"
+  | "linux"
+  | "web";
 export type MemoryTier = "core" | "standard" | "volatile";
 export type JarvisMode = "recall" | "care" | "copilot";
 export type LlmProviderKind = "none" | "ollama" | "openai" | "gemini";
@@ -104,7 +110,12 @@ export interface SynthesizeResult {
   persona_markdown: string;
 }
 
-export type SynthesisPhase = "idle" | "extracting" | "merging_persona" | "done" | "error";
+export type SynthesisPhase =
+  | "idle"
+  | "extracting"
+  | "merging_persona"
+  | "done"
+  | "error";
 
 export interface SynthesisProgress {
   running: boolean;
@@ -170,11 +181,17 @@ export interface ServerConfig {
   llmApiKey: string;
   llmModel: string;
   shortTermModel: string;
+  consolidationModel: string;
+  sttModel: string;
   embeddingModel: string;
 }
 
 export type MatchMode = "exact" | "jamo_fuzzy" | "regex";
-export type EntrySource = "manual" | "history_edit" | "auto_learned" | "ai_review";
+export type EntrySource =
+  | "manual"
+  | "history_edit"
+  | "auto_learned"
+  | "ai_review";
 export type CandidateConfidence = "high" | "medium" | "low";
 export type CandidateCategory = "proper_noun" | "typo" | "spacing_grammar";
 export type CandidateStatus = "pending" | "approved" | "ignored";

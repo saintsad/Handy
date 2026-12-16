@@ -51,7 +51,10 @@ This living profile is automatically synthesized from your spoken voice inputs a
 - (Not yet synthesized)
 `;
 
-export function formatLocalDateTime(unixSec: number): { localDate: string; localTime: string } {
+export function formatLocalDateTime(unixSec: number): {
+  localDate: string;
+  localTime: string;
+} {
   const date = new Date(unixSec * 1000);
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, "0");
@@ -107,7 +110,9 @@ function parseJsonStringArray(raw: string | null | undefined): string[] {
   if (!raw) return [];
   try {
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
+    return Array.isArray(parsed)
+      ? parsed.filter((x): x is string => typeof x === "string")
+      : [];
   } catch {
     return [];
   }
@@ -117,7 +122,9 @@ function parseJsonNumberArray(raw: string | null | undefined): number[] | null {
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((x): x is number => typeof x === "number") : null;
+    return Array.isArray(parsed)
+      ? parsed.filter((x): x is number => typeof x === "number")
+      : null;
   } catch {
     return null;
   }
@@ -142,7 +149,9 @@ function cosineSimilarity(a: number[], b: number[]): number {
 function tokenizeForMatch(text: string): Set<string> {
   const normalized = text.toLowerCase().trim();
   const tokens = new Set<string>();
-  for (const part of normalized.split(/[\s,.!?;:'"()[\]{}<>/\\|@#$%^&*_+=~`-]+/)) {
+  for (const part of normalized.split(
+    /[\s,.!?;:'"()[\]{}<>/\\|@#$%^&*_+=~`-]+/,
+  )) {
     if (!part) continue;
     tokens.add(part);
     if (part.length >= 2) {
@@ -291,9 +300,13 @@ export class DigitalSelfStore {
       );
     `);
 
-    const cols = this.db.prepare("PRAGMA table_info(voice_logs)").all() as Array<{ name: string }>;
+    const cols = this.db
+      .prepare("PRAGMA table_info(voice_logs)")
+      .all() as Array<{ name: string }>;
     if (!cols.some((c) => c.name === "spellcheck_analyzed")) {
-      this.db.exec("ALTER TABLE voice_logs ADD COLUMN spellcheck_analyzed INTEGER NOT NULL DEFAULT 0;");
+      this.db.exec(
+        "ALTER TABLE voice_logs ADD COLUMN spellcheck_analyzed INTEGER NOT NULL DEFAULT 0;",
+      );
     }
   }
 
@@ -315,15 +328,26 @@ export class DigitalSelfStore {
     writeFileSync(this.personaPath, normalized, "utf8");
   }
 
-  public insertVoiceLogIfNew(input: VoiceLogInput): { inserted: boolean; duplicate: boolean; record?: VoiceLogRecord } {
+  public insertVoiceLogIfNew(input: VoiceLogInput): {
+    inserted: boolean;
+    duplicate: boolean;
+    record?: VoiceLogRecord;
+  } {
     const raw = input.raw_text?.trim() ?? "";
     if (!raw) {
       return { inserted: false, duplicate: false };
     }
     const now = Math.floor(Date.now() / 1000);
-    const ts = typeof input.timestamp === "number" && input.timestamp > 0 ? Math.floor(input.timestamp) : now;
+    const ts =
+      typeof input.timestamp === "number" && input.timestamp > 0
+        ? Math.floor(input.timestamp)
+        : now;
     const { localDate, localTime } = formatLocalDateTime(ts);
-    const effectiveText = (input.edited_text ?? input.processed_text ?? raw).trim();
+    const effectiveText = (
+      input.edited_text ??
+      input.processed_text ??
+      raw
+    ).trim();
     const wordCount = countWords(effectiveText);
     const eventUuid = input.event_uuid.trim();
     const deviceId = (input.device_id || "unknown-device").trim();
@@ -353,7 +377,7 @@ export class DigitalSelfStore {
       input.active_app?.trim() || null,
       Math.max(0, Math.floor(input.audio_duration_ms ?? 0)),
       wordCount,
-      now
+      now,
     );
 
     if (info.changes === 0) {
@@ -375,7 +399,7 @@ export class DigitalSelfStore {
     offset = 0,
     query?: string,
     mode?: string,
-    onlyPending = false
+    onlyPending = false,
   ): {
     entries: Array<VoiceLogRecord & { memory: MemoryFragmentRecord | null }>;
     total: number;
@@ -402,18 +426,19 @@ export class DigitalSelfStore {
       params.push(pattern);
       const pIdx = params.length;
       conditions.push(
-        `(v.raw_text LIKE ?${pIdx} OR COALESCE(v.processed_text, '') LIKE ?${pIdx} OR COALESCE(v.edited_text, '') LIKE ?${pIdx} OR COALESCE(v.active_app, '') LIKE ?${pIdx} OR COALESCE(m.summary, '') LIKE ?${pIdx})`
+        `(v.raw_text LIKE ?${pIdx} OR COALESCE(v.processed_text, '') LIKE ?${pIdx} OR COALESCE(v.edited_text, '') LIKE ?${pIdx} OR COALESCE(v.active_app, '') LIKE ?${pIdx} OR COALESCE(m.summary, '') LIKE ?${pIdx})`,
       );
     }
 
-    const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+    const whereSql =
+      conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
 
     const totalRow = this.db
       .prepare(
         `SELECT COUNT(*) AS cnt
          FROM voice_logs v
          LEFT JOIN memory_fragments m ON m.voice_log_id = v.id
-         ${whereSql}`
+         ${whereSql}`,
       )
       .get(...params) as { cnt: number };
 
@@ -431,7 +456,7 @@ export class DigitalSelfStore {
          LEFT JOIN memory_fragments m ON m.voice_log_id = v.id
          ${whereSql}
          ORDER BY v.timestamp DESC, v.id DESC
-         LIMIT ?${params.length + 1} OFFSET ?${params.length + 2}`
+         LIMIT ?${params.length + 1} OFFSET ?${params.length + 2}`,
       )
       .all(...params, fetchLimit, safeOffset) as Array<Record<string, unknown>>;
 
@@ -471,13 +496,17 @@ export class DigitalSelfStore {
   }
 
   public deleteVoiceLog(id: number): boolean {
-    const info = this.db.prepare("DELETE FROM voice_logs WHERE id = ?1").run(id);
+    const info = this.db
+      .prepare("DELETE FROM voice_logs WHERE id = ?1")
+      .run(id);
     return info.changes > 0;
   }
 
   public listPendingVoiceLogs(limit = 40): VoiceLogRecord[] {
     const rows = this.db
-      .prepare("SELECT * FROM voice_logs WHERE synthesized = 0 ORDER BY timestamp ASC, id ASC LIMIT ?1")
+      .prepare(
+        "SELECT * FROM voice_logs WHERE synthesized = 0 ORDER BY timestamp ASC, id ASC LIMIT ?1",
+      )
       .all(Math.max(1, Math.min(200, limit))) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapVoiceLog(r));
   }
@@ -490,11 +519,47 @@ export class DigitalSelfStore {
       .prepare(
         `SELECT voice_log_id, embedding_json IS NOT NULL AS has_emb
          FROM memory_fragments
-         WHERE voice_log_id IN (${placeholders})`
+         WHERE voice_log_id IN (${placeholders})`,
       )
       .all(...logIds) as Array<{ voice_log_id: number; has_emb: number }>;
     for (const row of rows) {
       map.set(Number(row.voice_log_id), Number(row.has_emb) === 1);
+    }
+    return map;
+  }
+
+  public getFragmentsByVoiceLogIds(
+    logIds: number[],
+  ): Map<
+    number,
+    { summary: string; facts: string[]; category: string; importance: number }
+  > {
+    const map = new Map<
+      number,
+      { summary: string; facts: string[]; category: string; importance: number }
+    >();
+    if (logIds.length === 0) return map;
+    const placeholders = logIds.map((_, idx) => `?${idx + 1}`).join(", ");
+    const rows = this.db
+      .prepare(
+        `SELECT voice_log_id, summary, facts_json, category, importance
+         FROM memory_fragments
+         WHERE voice_log_id IN (${placeholders})`,
+      )
+      .all(...logIds) as Array<{
+      voice_log_id: number;
+      summary: string;
+      facts_json: string;
+      category: string;
+      importance: number;
+    }>;
+    for (const row of rows) {
+      map.set(Number(row.voice_log_id), {
+        summary: row.summary,
+        facts: parseJsonStringArray(row.facts_json),
+        category: row.category,
+        importance: Number(row.importance ?? 5),
+      });
     }
     return map;
   }
@@ -532,7 +597,7 @@ export class DigitalSelfStore {
           preferences_json = excluded.preferences_json,
           keywords_json = excluded.keywords_json,
           embedding_model = COALESCE(excluded.embedding_model, memory_fragments.embedding_model),
-          embedding_json = COALESCE(excluded.embedding_json, memory_fragments.embedding_json)`
+          embedding_json = COALESCE(excluded.embedding_json, memory_fragments.embedding_json)`,
       )
       .run(
         params.voiceLogId,
@@ -548,7 +613,7 @@ export class DigitalSelfStore {
         JSON.stringify(params.preferences),
         JSON.stringify(params.keywords),
         params.embeddingModel,
-        params.embedding ? JSON.stringify(params.embedding) : null
+        params.embedding ? JSON.stringify(params.embedding) : null,
       );
   }
 
@@ -564,12 +629,19 @@ export class DigitalSelfStore {
       const res = this.db
         .prepare(
           `INSERT INTO syntheses (created_at, local_date, log_count, provider_label, model_name, digest_markdown)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6)`
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6)`,
         )
-        .run(now, localDate, params.logIds.length, params.providerLabel, params.modelName, params.digestMarkdown);
+        .run(
+          now,
+          localDate,
+          params.logIds.length,
+          params.providerLabel,
+          params.modelName,
+          params.digestMarkdown,
+        );
       const synthesisId = Number(res.lastInsertRowid);
       const updateStmt = this.db.prepare(
-        "UPDATE voice_logs SET synthesized = 1, synthesis_id = ?1 WHERE id = ?2"
+        "UPDATE voice_logs SET synthesized = 1, synthesis_id = ?1 WHERE id = ?2",
       );
       for (const id of params.logIds) {
         updateStmt.run(synthesisId, id);
@@ -593,7 +665,7 @@ export class DigitalSelfStore {
         `SELECT * FROM memory_fragments
          WHERE memory_tier = 'core'
          ORDER BY importance DESC, created_at DESC
-         LIMIT ?1`
+         LIMIT ?1`,
       )
       .all(limit) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapMemoryFragment(r));
@@ -601,20 +673,29 @@ export class DigitalSelfStore {
 
   public fetchRecentMemories(limit = 20): MemoryFragmentRecord[] {
     const rows = this.db
-      .prepare("SELECT * FROM memory_fragments ORDER BY created_at DESC, id DESC LIMIT ?1")
+      .prepare(
+        "SELECT * FROM memory_fragments ORDER BY created_at DESC, id DESC LIMIT ?1",
+      )
       .all(limit) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapMemoryFragment(r));
   }
 
-  public searchMemories(query: string, queryVec: number[] | null, limit = 16): ScoredMemory[] {
-    const rows = this.db.prepare("SELECT * FROM memory_fragments").all() as Array<Record<string, unknown>>;
+  public searchMemories(
+    query: string,
+    queryVec: number[] | null,
+    limit = 16,
+  ): ScoredMemory[] {
+    const rows = this.db
+      .prepare("SELECT * FROM memory_fragments")
+      .all() as Array<Record<string, unknown>>;
     const nowSec = Math.floor(Date.now() / 1000);
     const queryTokens = tokenizeForMatch(query);
 
     const scored: ScoredMemory[] = rows.map((row) => {
       const frag = this.mapMemoryFragment(row);
       const docVec = parseJsonNumberArray(row.embedding_json as string | null);
-      const vecScore = queryVec && docVec ? cosineSimilarity(queryVec, docVec) : 0;
+      const vecScore =
+        queryVec && docVec ? cosineSimilarity(queryVec, docVec) : 0;
 
       const searchableText = [
         frag.summary,
@@ -629,8 +710,10 @@ export class DigitalSelfStore {
       const recencyScore = Math.exp((-frag.decay_rate * ageDays) / 30);
       const importanceScore = Math.max(0, Math.min(1, frag.importance / 10));
 
-      const semanticPart = queryVec && docVec ? vecScore * 0.7 + lexScore * 0.3 : lexScore;
-      const finalScore = semanticPart * 0.55 + recencyScore * 0.25 + importanceScore * 0.2;
+      const semanticPart =
+        queryVec && docVec ? vecScore * 0.7 + lexScore * 0.3 : lexScore;
+      const finalScore =
+        semanticPart * 0.55 + recencyScore * 0.25 + importanceScore * 0.2;
 
       return {
         fragment: frag,
@@ -646,7 +729,9 @@ export class DigitalSelfStore {
     const top = scored.slice(0, Math.max(1, limit));
 
     if (top.length > 0) {
-      const touchStmt = this.db.prepare("UPDATE memory_fragments SET last_accessed = ?1 WHERE id = ?2");
+      const touchStmt = this.db.prepare(
+        "UPDATE memory_fragments SET last_accessed = ?1 WHERE id = ?2",
+      );
       for (const item of top) {
         touchStmt.run(nowSec, item.fragment.id);
       }
@@ -656,9 +741,13 @@ export class DigitalSelfStore {
   }
 
   public searchRelevantLogs(query: string, limit = 15): VoiceLogRecord[] {
-    const queryTokens = Array.from(tokenizeForMatch(query)).filter((t) => t.length >= 2);
+    const queryTokens = Array.from(tokenizeForMatch(query)).filter(
+      (t) => t.length >= 2,
+    );
     const rows = this.db
-      .prepare("SELECT * FROM voice_logs ORDER BY timestamp DESC, id DESC LIMIT 200")
+      .prepare(
+        "SELECT * FROM voice_logs ORDER BY timestamp DESC, id DESC LIMIT 200",
+      )
       .all() as Array<Record<string, unknown>>;
     const logs = rows.map((r) => this.mapVoiceLog(r));
     if (queryTokens.length === 0) {
@@ -667,7 +756,11 @@ export class DigitalSelfStore {
 
     const ranked = logs
       .map((log) => {
-        const text = (log.edited_text || log.processed_text || log.raw_text).toLowerCase();
+        const text = (
+          log.edited_text ||
+          log.processed_text ||
+          log.raw_text
+        ).toLowerCase();
         let hits = 0;
         for (const tok of queryTokens) {
           if (text.includes(tok)) hits++;
@@ -679,12 +772,17 @@ export class DigitalSelfStore {
     return ranked.slice(0, limit).map((x) => x.log);
   }
 
-  public appendChatMessage(sessionId: string, role: "user" | "assistant", mode: JarvisMode, content: string): ChatMessageRecord {
+  public appendChatMessage(
+    sessionId: string,
+    role: "user" | "assistant",
+    mode: JarvisMode,
+    content: string,
+  ): ChatMessageRecord {
     const now = Math.floor(Date.now() / 1000);
     const res = this.db
       .prepare(
         `INSERT INTO chat_messages (session_id, role, mode, content, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5)`
+         VALUES (?1, ?2, ?3, ?4, ?5)`,
       )
       .run(sessionId, role, mode, content, now);
     return {
@@ -702,14 +800,16 @@ export class DigitalSelfStore {
       .prepare(
         `SELECT * FROM (
           SELECT * FROM chat_messages WHERE session_id = ?1 ORDER BY id DESC LIMIT ?2
-        ) ORDER BY id ASC`
+        ) ORDER BY id ASC`,
       )
       .all(sessionId, limit) as Array<Record<string, unknown>>;
     return rows.map((r) => ({
       id: Number(r.id),
       session_id: String(r.session_id),
       role: r.role === "assistant" ? "assistant" : "user",
-      mode: (r.mode === "recall" || r.mode === "copilot" ? r.mode : "care") as JarvisMode,
+      mode: (r.mode === "recall" || r.mode === "copilot"
+        ? r.mode
+        : "care") as JarvisMode,
       content: String(r.content),
       created_at: Number(r.created_at),
     }));
@@ -731,25 +831,43 @@ export class DigitalSelfStore {
         `SELECT COUNT(*) AS total_logs,
                 COALESCE(SUM(CASE WHEN synthesized = 0 THEN 1 ELSE 0 END), 0) AS pending_logs,
                 COALESCE(SUM(word_count), 0) AS total_words
-         FROM voice_logs`
+         FROM voice_logs`,
       )
-      .get() as { total_logs: number; pending_logs: number; total_words: number };
+      .get() as {
+      total_logs: number;
+      pending_logs: number;
+      total_words: number;
+    };
     const totalMemories = (
-      this.db.prepare("SELECT COUNT(*) AS cnt FROM memory_fragments").get() as { cnt: number }
+      this.db.prepare("SELECT COUNT(*) AS cnt FROM memory_fragments").get() as {
+        cnt: number;
+      }
     ).cnt;
     const coreMemories = (
-      this.db.prepare("SELECT COUNT(*) AS cnt FROM memory_fragments WHERE memory_tier = 'core'").get() as {
+      this.db
+        .prepare(
+          "SELECT COUNT(*) AS cnt FROM memory_fragments WHERE memory_tier = 'core'",
+        )
+        .get() as {
         cnt: number;
       }
     ).cnt;
     const synthAgg = this.db
-      .prepare("SELECT COUNT(*) AS cnt, MAX(created_at) AS last_at FROM syntheses")
+      .prepare(
+        "SELECT COUNT(*) AS cnt, MAX(created_at) AS last_at FROM syntheses",
+      )
       .get() as { cnt: number; last_at: number | null };
     const dictionaryCount = (
-      this.db.prepare("SELECT COUNT(*) AS cnt FROM correction_entries").get() as { cnt: number }
+      this.db
+        .prepare("SELECT COUNT(*) AS cnt FROM correction_entries")
+        .get() as { cnt: number }
     ).cnt;
     const pendingCandidates = (
-      this.db.prepare("SELECT COUNT(*) AS cnt FROM correction_candidates WHERE status = 'pending'").get() as {
+      this.db
+        .prepare(
+          "SELECT COUNT(*) AS cnt FROM correction_candidates WHERE status = 'pending'",
+        )
+        .get() as {
         cnt: number;
       }
     ).cnt;
@@ -780,7 +898,7 @@ export class DigitalSelfStore {
                 COALESCE(SUM(CASE WHEN memory_tier = 'core' THEN 1 ELSE 0 END), 0) AS core_count,
                 COALESCE(SUM(CASE WHEN memory_tier = 'standard' THEN 1 ELSE 0 END), 0) AS standard_count,
                 COALESCE(SUM(CASE WHEN memory_tier = 'volatile' THEN 1 ELSE 0 END), 0) AS volatile_count
-         FROM memory_fragments`
+         FROM memory_fragments`,
       )
       .get() as {
       total_fragments: number;
@@ -798,7 +916,7 @@ export class DigitalSelfStore {
         `SELECT id, created_at, local_date, log_count, provider_label, model_name, digest_markdown
          FROM syntheses
          ORDER BY id DESC
-         LIMIT ?1`
+         LIMIT ?1`,
       )
       .all(limit) as Array<Record<string, unknown>>;
     return rows.map((r) => ({
@@ -831,11 +949,16 @@ export class DigitalSelfStore {
       audio_duration_ms: Number(row.audio_duration_ms ?? 0),
       word_count: Number(row.word_count ?? 0),
       synthesized: Number(row.synthesized ?? 0) === 1,
-      synthesis_id: row.synthesis_id !== null && row.synthesis_id !== undefined ? Number(row.synthesis_id) : null,
+      synthesis_id:
+        row.synthesis_id !== null && row.synthesis_id !== undefined
+          ? Number(row.synthesis_id)
+          : null,
     };
   }
 
-  private mapMemoryFragment(row: Record<string, unknown>): MemoryFragmentRecord {
+  private mapMemoryFragment(
+    row: Record<string, unknown>,
+  ): MemoryFragmentRecord {
     const tierRaw = String(row.memory_tier ?? "standard");
     const tier: MemoryTier =
       tierRaw === "core" || tierRaw === "volatile" ? tierRaw : "standard";
@@ -862,7 +985,10 @@ export class DigitalSelfStore {
     return term.trim().split(/\s+/).join(" ");
   }
 
-  private normalizeMatchMode(mode: string | undefined, wrong: string): MatchMode {
+  private normalizeMatchMode(
+    mode: string | undefined,
+    wrong: string,
+  ): MatchMode {
     if (mode === "exact" || mode === "jamo_fuzzy" || mode === "regex") {
       return mode;
     }
@@ -881,12 +1007,17 @@ export class DigitalSelfStore {
     return "manual";
   }
 
-  private mapCorrectionEntry(row: Record<string, unknown>): CorrectionEntryRecord {
+  private mapCorrectionEntry(
+    row: Record<string, unknown>,
+  ): CorrectionEntryRecord {
     return {
       id: String(row.id),
       wrong: String(row.wrong),
       correct: String(row.correct),
-      match_mode: this.normalizeMatchMode(String(row.match_mode), String(row.wrong)),
+      match_mode: this.normalizeMatchMode(
+        String(row.match_mode),
+        String(row.wrong),
+      ),
       case_sensitive: Number(row.case_sensitive ?? 0) === 1,
       enabled: Number(row.enabled ?? 1) === 1,
       hit_count: Number(row.hit_count ?? 0),
@@ -897,21 +1028,30 @@ export class DigitalSelfStore {
     };
   }
 
-  private mapCorrectionCandidate(row: Record<string, unknown>): CorrectionCandidateRecord {
+  private mapCorrectionCandidate(
+    row: Record<string, unknown>,
+  ): CorrectionCandidateRecord {
     const confRaw = String(row.confidence ?? "medium");
     const confidence: CandidateConfidence =
       confRaw === "high" || confRaw === "low" ? confRaw : "medium";
     const catRaw = String(row.category ?? "typo");
     const category: CandidateCategory =
-      catRaw === "proper_noun" || catRaw === "spacing_grammar" ? catRaw : "typo";
+      catRaw === "proper_noun" || catRaw === "spacing_grammar"
+        ? catRaw
+        : "typo";
     const statusRaw = String(row.status ?? "pending");
     const status: CandidateStatus =
-      statusRaw === "approved" || statusRaw === "ignored" ? statusRaw : "pending";
+      statusRaw === "approved" || statusRaw === "ignored"
+        ? statusRaw
+        : "pending";
     return {
       id: Number(row.id),
       wrong: String(row.wrong),
       correct: String(row.correct),
-      suggested_mode: this.normalizeMatchMode(String(row.suggested_mode), String(row.wrong)),
+      suggested_mode: this.normalizeMatchMode(
+        String(row.suggested_mode),
+        String(row.wrong),
+      ),
       confidence,
       category,
       reason: row.reason ? String(row.reason) : null,
@@ -930,7 +1070,9 @@ export class DigitalSelfStore {
 
   public listCorrectionEntries(): CorrectionEntryRecord[] {
     const rows = this.db
-      .prepare("SELECT * FROM correction_entries ORDER BY updated_at DESC, created_at DESC")
+      .prepare(
+        "SELECT * FROM correction_entries ORDER BY updated_at DESC, created_at DESC",
+      )
       .all() as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapCorrectionEntry(r));
   }
@@ -964,21 +1106,26 @@ export class DigitalSelfStore {
     const now = Math.floor(Date.now() / 1000);
 
     const existingRows = this.db
-      .prepare("SELECT * FROM correction_entries WHERE match_mode = ?1 AND case_sensitive = ?2")
+      .prepare(
+        "SELECT * FROM correction_entries WHERE match_mode = ?1 AND case_sensitive = ?2",
+      )
       .all(matchMode, caseSensitive ? 1 : 0) as Array<Record<string, unknown>>;
     const existing = existingRows.find((r) => {
       const w = String(r.wrong);
-      return caseSensitive ? w === wrong : w.toLowerCase() === wrong.toLowerCase();
+      return caseSensitive
+        ? w === wrong
+        : w.toLowerCase() === wrong.toLowerCase();
     });
 
     if (existing) {
       const id = String(existing.id);
-      const nextNotes = notes ?? (existing.notes ? String(existing.notes) : null);
+      const nextNotes =
+        notes ?? (existing.notes ? String(existing.notes) : null);
       this.db
         .prepare(
           `UPDATE correction_entries
            SET wrong = ?1, correct = ?2, enabled = ?3, notes = ?4, updated_at = ?5
-           WHERE id = ?6`
+           WHERE id = ?6`,
         )
         .run(wrong, correct, enabled ? 1 : 0, nextNotes, now, id);
       const updated = this.db
@@ -987,14 +1134,16 @@ export class DigitalSelfStore {
       return this.mapCorrectionEntry(updated);
     }
 
-    const id = input.id?.trim() || `srv_dict_${now}_${Math.random().toString(36).slice(2, 8)}`;
+    const id =
+      input.id?.trim() ||
+      `srv_dict_${now}_${Math.random().toString(36).slice(2, 8)}`;
     const source = this.normalizeEntrySource(input.source);
     const hitCount = Math.max(0, Math.floor(input.hit_count ?? 0));
     this.db
       .prepare(
         `INSERT INTO correction_entries (
           id, wrong, correct, match_mode, case_sensitive, enabled, hit_count, source, notes, created_at, updated_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`,
       )
       .run(
         id,
@@ -1007,7 +1156,7 @@ export class DigitalSelfStore {
         source,
         notes,
         now,
-        now
+        now,
       );
     const inserted = this.db
       .prepare("SELECT * FROM correction_entries WHERE id = ?1")
@@ -1024,7 +1173,7 @@ export class DigitalSelfStore {
       case_sensitive?: boolean;
       enabled?: boolean;
       notes?: string | null;
-    }
+    },
   ): CorrectionEntryRecord | null {
     const existing = this.db
       .prepare("SELECT * FROM correction_entries WHERE id = ?1")
@@ -1032,8 +1181,14 @@ export class DigitalSelfStore {
     if (!existing) return null;
 
     const current = this.mapCorrectionEntry(existing);
-    const wrong = patch.wrong !== undefined ? this.normalizeTerm(patch.wrong) : current.wrong;
-    const correct = patch.correct !== undefined ? this.normalizeTerm(patch.correct) : current.correct;
+    const wrong =
+      patch.wrong !== undefined
+        ? this.normalizeTerm(patch.wrong)
+        : current.wrong;
+    const correct =
+      patch.correct !== undefined
+        ? this.normalizeTerm(patch.correct)
+        : current.correct;
     if (!wrong || !correct) {
       throw new Error("Both misrecognized and replacement terms are required.");
     }
@@ -1055,9 +1210,18 @@ export class DigitalSelfStore {
       .prepare(
         `UPDATE correction_entries
          SET wrong = ?1, correct = ?2, match_mode = ?3, case_sensitive = ?4, enabled = ?5, notes = ?6, updated_at = ?7
-         WHERE id = ?8`
+         WHERE id = ?8`,
       )
-      .run(wrong, correct, matchMode, caseSensitive ? 1 : 0, enabled ? 1 : 0, notes, now, id);
+      .run(
+        wrong,
+        correct,
+        matchMode,
+        caseSensitive ? 1 : 0,
+        enabled ? 1 : 0,
+        notes,
+        now,
+        id,
+      );
 
     const row = this.db
       .prepare("SELECT * FROM correction_entries WHERE id = ?1")
@@ -1066,7 +1230,9 @@ export class DigitalSelfStore {
   }
 
   public deleteCorrectionEntry(id: string): boolean {
-    const res = this.db.prepare("DELETE FROM correction_entries WHERE id = ?1").run(id);
+    const res = this.db
+      .prepare("DELETE FROM correction_entries WHERE id = ?1")
+      .run(id);
     return res.changes > 0;
   }
 
@@ -1081,8 +1247,13 @@ export class DigitalSelfStore {
       source?: EntrySource;
       notes?: string | null;
       hit_count?: number;
-    }>
-  ): { added: number; updated: number; skipped: number; entries: CorrectionEntryRecord[] } {
+    }>,
+  ): {
+    added: number;
+    updated: number;
+    skipped: number;
+    entries: CorrectionEntryRecord[];
+  } {
     let added = 0;
     let updated = 0;
     let skipped = 0;
@@ -1092,7 +1263,10 @@ export class DigitalSelfStore {
       try {
         const beforeCount = this.listCorrectionEntries().length;
         const entry = this.upsertCorrectionEntry(item);
-        if (!beforeIds.has(entry.id) && this.listCorrectionEntries().length > beforeCount) {
+        if (
+          !beforeIds.has(entry.id) &&
+          this.listCorrectionEntries().length > beforeCount
+        ) {
           added++;
           beforeIds.add(entry.id);
         } else {
@@ -1108,18 +1282,20 @@ export class DigitalSelfStore {
 
   public listCorrectionCandidates(
     status: CandidateStatus | "all" = "pending",
-    limit = 100
+    limit = 100,
   ): CorrectionCandidateRecord[] {
     const safeLimit = Math.max(1, Math.min(300, limit));
     if (status === "all") {
       const rows = this.db
-        .prepare("SELECT * FROM correction_candidates ORDER BY occurrence_count DESC, updated_at DESC LIMIT ?1")
+        .prepare(
+          "SELECT * FROM correction_candidates ORDER BY occurrence_count DESC, updated_at DESC LIMIT ?1",
+        )
         .all(safeLimit) as Array<Record<string, unknown>>;
       return rows.map((r) => this.mapCorrectionCandidate(r));
     }
     const rows = this.db
       .prepare(
-        "SELECT * FROM correction_candidates WHERE status = ?1 ORDER BY occurrence_count DESC, updated_at DESC LIMIT ?2"
+        "SELECT * FROM correction_candidates WHERE status = ?1 ORDER BY occurrence_count DESC, updated_at DESC LIMIT ?2",
       )
       .all(status, safeLimit) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapCorrectionCandidate(r));
@@ -1136,10 +1312,20 @@ export class DigitalSelfStore {
     sample_after?: string | null;
     voice_log_id?: number | null;
     force?: boolean;
-  }): { candidate: CorrectionCandidateRecord | null; queued: boolean; reason: string } {
+  }): {
+    candidate: CorrectionCandidateRecord | null;
+    queued: boolean;
+    reason: string;
+  } {
     const wrong = this.normalizeTerm(input.wrong);
     const correct = this.normalizeTerm(input.correct);
-    if (!wrong || !correct || wrong === correct || wrong.length > 120 || correct.length > 120) {
+    if (
+      !wrong ||
+      !correct ||
+      wrong === correct ||
+      wrong.length > 120 ||
+      correct.length > 120
+    ) {
       return { candidate: null, queued: false, reason: "invalid" };
     }
 
@@ -1147,14 +1333,22 @@ export class DigitalSelfStore {
     const correctLower = correct.toLowerCase();
 
     const existingDict = this.listCorrectionEntries().find(
-      (e) => e.wrong.toLowerCase() === wrongLower && e.correct.toLowerCase() === correctLower
+      (e) =>
+        e.wrong.toLowerCase() === wrongLower &&
+        e.correct.toLowerCase() === correctLower,
     );
     if (existingDict) {
-      return { candidate: null, queued: false, reason: "already_in_dictionary" };
+      return {
+        candidate: null,
+        queued: false,
+        reason: "already_in_dictionary",
+      };
     }
 
     const existingRows = this.db
-      .prepare("SELECT * FROM correction_candidates WHERE LOWER(wrong) = ?1 AND LOWER(correct) = ?2")
+      .prepare(
+        "SELECT * FROM correction_candidates WHERE LOWER(wrong) = ?1 AND LOWER(correct) = ?2",
+      )
       .all(wrongLower, correctLower) as Array<Record<string, unknown>>;
 
     const ignored = existingRows.find((r) => String(r.status) === "ignored");
@@ -1165,7 +1359,9 @@ export class DigitalSelfStore {
     const now = Math.floor(Date.now() / 1000);
     const suggestedMode = this.normalizeMatchMode(input.suggested_mode, wrong);
     const confidence: CandidateConfidence =
-      input.confidence === "high" || input.confidence === "low" ? input.confidence : "medium";
+      input.confidence === "high" || input.confidence === "low"
+        ? input.confidence
+        : "medium";
     const category: CandidateCategory =
       input.category === "proper_noun" || input.category === "spacing_grammar"
         ? input.category
@@ -1178,7 +1374,8 @@ export class DigitalSelfStore {
     if (pending) {
       const id = Number(pending.id);
       const nextCount = Number(pending.occurrence_count ?? 1) + 1;
-      const confRank = (c: string) => (c === "high" ? 3 : c === "medium" ? 2 : 1);
+      const confRank = (c: string) =>
+        c === "high" ? 3 : c === "medium" ? 2 : 1;
       const bestConf =
         confRank(confidence) >= confRank(String(pending.confidence ?? "medium"))
           ? confidence
@@ -1195,7 +1392,7 @@ export class DigitalSelfStore {
                sample_after = COALESCE(?6, sample_after),
                voice_log_id = COALESCE(?7, voice_log_id),
                updated_at = ?8
-           WHERE id = ?9`
+           WHERE id = ?9`,
         )
         .run(
           nextCount,
@@ -1206,12 +1403,16 @@ export class DigitalSelfStore {
           sampleAfter,
           input.voice_log_id ?? null,
           now,
-          id
+          id,
         );
       const row = this.db
         .prepare("SELECT * FROM correction_candidates WHERE id = ?1")
         .get(id) as Record<string, unknown>;
-      return { candidate: this.mapCorrectionCandidate(row), queued: true, reason: "updated_existing" };
+      return {
+        candidate: this.mapCorrectionCandidate(row),
+        queued: true,
+        reason: "updated_existing",
+      };
     }
 
     const res = this.db
@@ -1219,7 +1420,7 @@ export class DigitalSelfStore {
         `INSERT INTO correction_candidates (
           wrong, correct, suggested_mode, confidence, category, reason,
           sample_before, sample_after, voice_log_id, occurrence_count, status, created_at, updated_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, 'pending', ?10, ?11)`
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, 'pending', ?10, ?11)`,
       )
       .run(
         wrong,
@@ -1232,12 +1433,16 @@ export class DigitalSelfStore {
         sampleAfter,
         input.voice_log_id ?? null,
         now,
-        now
+        now,
       );
     const row = this.db
       .prepare("SELECT * FROM correction_candidates WHERE id = ?1")
       .get(Number(res.lastInsertRowid)) as Record<string, unknown>;
-    return { candidate: this.mapCorrectionCandidate(row), queued: true, reason: "inserted" };
+    return {
+      candidate: this.mapCorrectionCandidate(row),
+      queued: true,
+      reason: "inserted",
+    };
   }
 
   public resolveCorrectionCandidate(
@@ -1248,7 +1453,7 @@ export class DigitalSelfStore {
       correct?: string;
       match_mode?: MatchMode;
       notes?: string | null;
-    }
+    },
   ): { candidate: CorrectionCandidateRecord; entry?: CorrectionEntryRecord } {
     const existing = this.db
       .prepare("SELECT * FROM correction_candidates WHERE id = ?1")
@@ -1261,7 +1466,9 @@ export class DigitalSelfStore {
 
     if (params.action === "ignore") {
       this.db
-        .prepare("UPDATE correction_candidates SET status = 'ignored', updated_at = ?1 WHERE id = ?2")
+        .prepare(
+          "UPDATE correction_candidates SET status = 'ignored', updated_at = ?1 WHERE id = ?2",
+        )
         .run(now, id);
       const updated = this.db
         .prepare("SELECT * FROM correction_candidates WHERE id = ?1")
@@ -1269,9 +1476,14 @@ export class DigitalSelfStore {
       return { candidate: this.mapCorrectionCandidate(updated) };
     }
 
-    const finalWrong = params.wrong !== undefined ? this.normalizeTerm(params.wrong) : current.wrong;
+    const finalWrong =
+      params.wrong !== undefined
+        ? this.normalizeTerm(params.wrong)
+        : current.wrong;
     const finalCorrect =
-      params.correct !== undefined ? this.normalizeTerm(params.correct) : current.correct;
+      params.correct !== undefined
+        ? this.normalizeTerm(params.correct)
+        : current.correct;
     const finalMode = params.match_mode ?? current.suggested_mode;
     const notes = params.notes !== undefined ? params.notes : current.reason;
 
@@ -1288,7 +1500,7 @@ export class DigitalSelfStore {
       .prepare(
         `UPDATE correction_candidates
          SET wrong = ?1, correct = ?2, suggested_mode = ?3, status = 'approved', updated_at = ?4
-         WHERE id = ?5`
+         WHERE id = ?5`,
       )
       .run(entry.wrong, entry.correct, entry.match_mode, now, id);
 
@@ -1303,7 +1515,9 @@ export class DigitalSelfStore {
     if (validIds.length === 0) return [];
     const placeholders = validIds.map((_, i) => `?${i + 1}`).join(", ");
     const rows = this.db
-      .prepare(`SELECT * FROM voice_logs WHERE id IN (${placeholders}) ORDER BY timestamp DESC`)
+      .prepare(
+        `SELECT * FROM voice_logs WHERE id IN (${placeholders}) ORDER BY timestamp DESC`,
+      )
       .all(...validIds) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapVoiceLog(r));
   }
@@ -1315,7 +1529,7 @@ export class DigitalSelfStore {
         `SELECT * FROM voice_logs
          WHERE COALESCE(spellcheck_analyzed, 0) = 0
          ORDER BY timestamp DESC, id DESC
-         LIMIT ?1`
+         LIMIT ?1`,
       )
       .all(safeLimit) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapVoiceLog(r));
@@ -1326,13 +1540,17 @@ export class DigitalSelfStore {
     if (validIds.length === 0) return;
     const placeholders = validIds.map((_, i) => `?${i + 1}`).join(", ");
     this.db
-      .prepare(`UPDATE voice_logs SET spellcheck_analyzed = 1 WHERE id IN (${placeholders})`)
+      .prepare(
+        `UPDATE voice_logs SET spellcheck_analyzed = 1 WHERE id IN (${placeholders})`,
+      )
       .run(...validIds);
   }
 
   public countUnanalyzedLogsForSpellcheck(): number {
     const row = this.db
-      .prepare("SELECT COUNT(*) AS cnt FROM voice_logs WHERE COALESCE(spellcheck_analyzed, 0) = 0")
+      .prepare(
+        "SELECT COUNT(*) AS cnt FROM voice_logs WHERE COALESCE(spellcheck_analyzed, 0) = 0",
+      )
       .get() as { cnt: number };
     return row.cnt;
   }
@@ -1348,7 +1566,7 @@ export class DigitalSelfStore {
     this.db
       .prepare(
         `INSERT INTO server_settings (key, value) VALUES (?1, ?2)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
       )
       .run(key, value);
   }
@@ -1362,7 +1580,9 @@ export class DigitalSelfStore {
     const everyRaw = Number(this.getSetting("auto_spellcheck_every") || "10");
     return {
       auto_collect_enabled: enabledRaw !== "false",
-      auto_collect_every: Number.isFinite(everyRaw) ? Math.max(3, Math.min(50, Math.floor(everyRaw))) : 10,
+      auto_collect_every: Number.isFinite(everyRaw)
+        ? Math.max(3, Math.min(50, Math.floor(everyRaw)))
+        : 10,
       unanalyzed_logs: this.countUnanalyzedLogsForSpellcheck(),
     };
   }
@@ -1376,10 +1596,19 @@ export class DigitalSelfStore {
     unanalyzed_logs: number;
   } {
     if (patch.auto_collect_enabled !== undefined) {
-      this.setSetting("auto_spellcheck_collect", patch.auto_collect_enabled ? "true" : "false");
+      this.setSetting(
+        "auto_spellcheck_collect",
+        patch.auto_collect_enabled ? "true" : "false",
+      );
     }
-    if (patch.auto_collect_every !== undefined && Number.isFinite(patch.auto_collect_every)) {
-      const clamped = Math.max(3, Math.min(50, Math.floor(patch.auto_collect_every)));
+    if (
+      patch.auto_collect_every !== undefined &&
+      Number.isFinite(patch.auto_collect_every)
+    ) {
+      const clamped = Math.max(
+        3,
+        Math.min(50, Math.floor(patch.auto_collect_every)),
+      );
       this.setSetting("auto_spellcheck_every", String(clamped));
     }
     return this.getSpellcheckSettings();

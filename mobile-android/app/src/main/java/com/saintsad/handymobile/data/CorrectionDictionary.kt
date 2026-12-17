@@ -16,6 +16,9 @@ data class CorrectionRule(
 
 object CorrectionDictionary {
     private const val DEFAULT_JAMO_THRESHOLD = 0.22
+    // Require at least 7 Jamo units (~3 Hangul syllables) for fuzzy matching so
+    // short 1-2 syllable words (e.g. "고정") cannot overwrite unrelated words ("교정").
+    private const val MIN_JAMO_FUZZY_UNITS = 7
 
     private val CHOSEONG = charArrayOf(
         'ㄱ', 'ㄲ', 'ㄴ', 'ㄷ', 'ㄸ', 'ㄹ', 'ㅁ', 'ㅂ', 'ㅃ', 'ㅅ',
@@ -237,7 +240,7 @@ object CorrectionDictionary {
         correct: String
     ): List<Segment> {
         val wrongUnits = decomposeToJamoUnits(wrong)
-        if (wrongUnits.size < 2) return listOf(Segment.Raw(text))
+        if (wrongUnits.size < MIN_JAMO_FUZZY_UNITS) return listOf(Segment.Raw(text))
 
         val wrongTokens = wrong.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
         val windowTokenCount = max(1, wrongTokens.size)
@@ -269,25 +272,33 @@ object CorrectionDictionary {
             }
 
             val stemClean = stem.trim { !it.isLetterOrDigit() }
+            if (stemClean == correct) {
+                idx++
+                continue
+            }
             val stemUnits = decomposeToJamoUnits(stemClean)
             if (stemUnits.isNotEmpty()) {
-                val dist = jamoNormalizedDistance(stemUnits, wrongUnits)
-                if (dist <= DEFAULT_JAMO_THRESHOLD) {
-                    if (spanStart > byteCursor) {
-                        out.add(Segment.Raw(text.substring(byteCursor, spanStart)))
+                val lenDiff = kotlin.math.abs(stemUnits.size - wrongUnits.size)
+                val maxUnits = max(stemUnits.size, wrongUnits.size)
+                if (lenDiff <= max(1, maxUnits / 4)) {
+                    val dist = jamoNormalizedDistance(stemUnits, wrongUnits)
+                    if (dist <= DEFAULT_JAMO_THRESHOLD) {
+                        if (spanStart > byteCursor) {
+                            out.add(Segment.Raw(text.substring(byteCursor, spanStart)))
+                        }
+                        // Preserve outer punctuation around stem if any
+                        val leadingPunct = stem.takeWhile { !it.isLetterOrDigit() }
+                        val trailingPunct = if (particle.isEmpty()) {
+                            stem.takeLastWhile { !it.isLetterOrDigit() }
+                        } else ""
+                        if (leadingPunct.isNotEmpty()) out.add(Segment.Raw(leadingPunct))
+                        out.add(Segment.Locked(correct))
+                        if (particle.isNotEmpty()) out.add(Segment.Raw(particle))
+                        if (trailingPunct.isNotEmpty()) out.add(Segment.Raw(trailingPunct))
+                        byteCursor = spanEnd
+                        idx += windowTokenCount
+                        continue
                     }
-                    // Preserve outer punctuation around stem if any
-                    val leadingPunct = stem.takeWhile { !it.isLetterOrDigit() }
-                    val trailingPunct = if (particle.isEmpty()) {
-                        stem.takeLastWhile { !it.isLetterOrDigit() }
-                    } else ""
-                    if (leadingPunct.isNotEmpty()) out.add(Segment.Raw(leadingPunct))
-                    out.add(Segment.Locked(correct))
-                    if (particle.isNotEmpty()) out.add(Segment.Raw(particle))
-                    if (trailingPunct.isNotEmpty()) out.add(Segment.Raw(trailingPunct))
-                    byteCursor = spanEnd
-                    idx += windowTokenCount
-                    continue
                 }
             }
             idx++
@@ -328,6 +339,36 @@ object CorrectionDictionary {
         return Pair(trimmed, "")
     }
 
+    private fun pushExpandedJungseong(out: MutableList<Char>, vowel: Char) {
+        when (vowel) {
+            'ㅘ' -> { out.add('ㅗ'); out.add('ㅏ') }
+            'ㅙ' -> { out.add('ㅗ'); out.add('ㅐ') }
+            'ㅚ' -> { out.add('ㅗ'); out.add('ㅣ') }
+            'ㅝ' -> { out.add('ㅜ'); out.add('ㅓ') }
+            'ㅞ' -> { out.add('ㅜ'); out.add('ㅔ') }
+            'ㅟ' -> { out.add('ㅜ'); out.add('ㅣ') }
+            'ㅢ' -> { out.add('ㅡ'); out.add('ㅣ') }
+            else -> out.add(vowel)
+        }
+    }
+
+    private fun pushExpandedJongseong(out: MutableList<Char>, coda: Char) {
+        when (coda) {
+            'ㄳ' -> { out.add('ㄱ'); out.add('ㅅ') }
+            'ㄵ' -> { out.add('ㄴ'); out.add('ㅈ') }
+            'ㄶ' -> { out.add('ㄴ'); out.add('ㅎ') }
+            'ㄺ' -> { out.add('ㄹ'); out.add('ㄱ') }
+            'ㄻ' -> { out.add('ㄹ'); out.add('ㅁ') }
+            'ㄼ' -> { out.add('ㄹ'); out.add('ㅂ') }
+            'ㄽ' -> { out.add('ㄹ'); out.add('ㅅ') }
+            'ㄾ' -> { out.add('ㄹ'); out.add('ㅌ') }
+            'ㄿ' -> { out.add('ㄹ'); out.add('ㅍ') }
+            'ㅀ' -> { out.add('ㄹ'); out.add('ㅎ') }
+            'ㅄ' -> { out.add('ㅂ'); out.add('ㅅ') }
+            else -> out.add(coda)
+        }
+    }
+
     private fun decomposeToJamoUnits(input: String): List<Char> {
         val units = ArrayList<Char>(input.length * 3)
         for (ch in input.lowercase()) {
@@ -339,8 +380,8 @@ object CorrectionDictionary {
                 val jung = (sIdx % (21 * 28)) / 28
                 val jong = sIdx % 28
                 units.add(CHOSEONG[cho])
-                units.add(JUNGSEONG[jung])
-                if (jong != 0) units.add(JONGSEONG[jong])
+                pushExpandedJungseong(units, JUNGSEONG[jung])
+                if (jong != 0) pushExpandedJongseong(units, JONGSEONG[jong])
             } else if (ch.isLetterOrDigit()) {
                 units.add(ch)
             }
@@ -348,23 +389,39 @@ object CorrectionDictionary {
         return units
     }
 
+    private fun jamoSubCost(a: Char, b: Char): Double {
+        if (a == b) return 0.0
+        val (x, y) = if (a <= b) a to b else b to a
+        val confusable = when (x to y) {
+            'ㅗ' to 'ㅜ', 'ㅐ' to 'ㅔ', 'ㅓ' to 'ㅗ', 'ㅏ' to 'ㅓ',
+            'ㅑ' to 'ㅕ', 'ㅛ' to 'ㅠ', 'ㅒ' to 'ㅖ', 'ㅡ' to 'ㅣ', 'ㅡ' to 'ㅓ',
+            'ㄱ' to 'ㅋ', 'ㄱ' to 'ㄲ', 'ㄲ' to 'ㅋ',
+            'ㄷ' to 'ㅌ', 'ㄷ' to 'ㄸ', 'ㄸ' to 'ㅌ',
+            'ㅂ' to 'ㅍ', 'ㅂ' to 'ㅃ', 'ㅃ' to 'ㅍ',
+            'ㅈ' to 'ㅊ', 'ㅈ' to 'ㅉ', 'ㅉ' to 'ㅊ',
+            'ㅅ' to 'ㅆ', 'ㅁ' to 'ㄴ', 'ㄴ' to 'ㄹ', 'ㅇ' to 'ㅎ' -> true
+            else -> false
+        }
+        return if (confusable) 0.45 else 1.0
+    }
+
     private fun jamoNormalizedDistance(a: List<Char>, b: List<Char>): Double {
         val n = a.size
         val m = b.size
         if (n == 0 && m == 0) return 0.0
         if (n == 0 || m == 0) return 1.0
-        var prev = IntArray(m + 1) { it }
-        var curr = IntArray(m + 1)
+        var prev = DoubleArray(m + 1) { it.toDouble() }
+        var curr = DoubleArray(m + 1)
         for (i in 1..n) {
-            curr[0] = i
+            curr[0] = i.toDouble()
             for (j in 1..m) {
-                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
-                curr[j] = min(min(curr[j - 1] + 1, prev[j] + 1), prev[j - 1] + cost)
+                val cost = jamoSubCost(a[i - 1], b[j - 1])
+                curr[j] = min(min(curr[j - 1] + 1.0, prev[j] + 1.0), prev[j - 1] + cost)
             }
             val tmp = prev
             prev = curr
             curr = tmp
         }
-        return prev[m].toDouble() / max(n, m).toDouble()
+        return prev[m] / max(n, m).toDouble()
     }
 }

@@ -1,7 +1,7 @@
 export function renderWebConsoleHtml(
   hasAuthToken: boolean,
   lanUrls: string[] = [],
-  hasApk = false
+  hasApk = false,
 ): string {
   const primaryLanUrl = lanUrls[0] || "";
   return `<!doctype html>
@@ -377,12 +377,12 @@ export function renderWebConsoleHtml(
             <input id="dictSearch" placeholder="사전 검색..." oninput="renderDictionary()" style="width: 170px; padding: 5px 9px; font-size: 12px;" />
           </div>
           <div class="row">
-            <input id="newDictWrong" placeholder="오인식 (예: 우타)" style="flex: 1; padding: 6px 9px;" />
+            <input id="newDictWrong" placeholder="오인식 (예: 우타)" oninput="inferServerDictMode(this.value)" style="flex: 1; padding: 6px 9px;" />
             <span>→</span>
             <input id="newDictCorrect" placeholder="정답 (예: 오타)" style="flex: 1; padding: 6px 9px;" />
             <select id="newDictMode" style="width: 120px; padding: 6px 8px;">
-              <option value="jamo_fuzzy">자모 유사도</option>
               <option value="exact">정확 일치</option>
+              <option value="jamo_fuzzy">자모 유사도</option>
               <option value="regex">정규식</option>
             </select>
             <button style="padding: 6px 12px;" onclick="addServerDictEntry()">추가</button>
@@ -677,19 +677,35 @@ export function renderWebConsoleHtml(
       }
     }
 
+    function inferServerDictMode(wrong) {
+      const trimmed = (wrong || "").trim();
+      const hasHangul = /[\\uac00-\\ud7a3]/.test(trimmed);
+      document.getElementById("newDictMode").value =
+        hasHangul && [...trimmed].length >= 3 ? "jamo_fuzzy" : "exact";
+    }
+
     async function addServerDictEntry() {
       const wrong = document.getElementById("newDictWrong").value.trim();
       const correct = document.getElementById("newDictCorrect").value.trim();
       const match_mode = document.getElementById("newDictMode").value;
       if (!wrong || !correct) return;
-      await api("/api/v1/dictionary", {
-        method: "POST",
-        body: JSON.stringify({ wrong, correct, match_mode, source: "manual" }),
-      });
-      document.getElementById("newDictWrong").value = "";
-      document.getElementById("newDictCorrect").value = "";
-      document.getElementById("dictStatus").textContent = "사전 규칙 추가됨";
-      await refreshAll();
+      if (wrong === correct) {
+        document.getElementById("dictStatus").textContent = "오인식과 정답이 같을 수 없습니다.";
+        return;
+      }
+      try {
+        await api("/api/v1/dictionary", {
+          method: "POST",
+          body: JSON.stringify({ wrong, correct, match_mode, source: "manual" }),
+        });
+        document.getElementById("newDictWrong").value = "";
+        document.getElementById("newDictCorrect").value = "";
+        document.getElementById("newDictMode").value = "exact";
+        document.getElementById("dictStatus").textContent = "사전 규칙 추가됨";
+        await refreshAll();
+      } catch (err) {
+        document.getElementById("dictStatus").textContent = "추가 실패: " + err.message;
+      }
     }
 
     async function toggleServerDict(id, enabled) {

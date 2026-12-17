@@ -663,6 +663,27 @@
           "approve": "사전에 승인",
           "ignore": "후보 무시",
           "approvedToast": "\"{{wrong}} → {{correct}}\" 규칙을 교정 사전에 반영했습니다"
+        },
+        "shortFuzzyHint": "한글 3글자 미만은 오매칭 방지를 위해 자동으로 정확히(Exact) 모드로만 동작합니다.",
+        "calibration": {
+          "toggle": "교정 학습 랩",
+          "title": "직접 발화 비교 학습 & 규칙 테스터",
+          "subtitle": "음성 인식 결과와 직접 고친 정답 문장을 비교해 오매칭 없는 안전한 규칙을 만들고, 현재 어떤 규칙이 작동하는지 바로 확인합니다.",
+          "loadLastRaw": "방금 말한 순수 원문 불러오기",
+          "noLastRaw": "이번 세션에서 아직 기록된 최근 발화가 없습니다.",
+          "spokenLabel": "1. 음성 인식 결과 (원문 / 테스트 입력)",
+          "spokenPlaceholder": "여기에 테스트 문장을 직접 말해서 입력하거나 방금 말한 순수 원문을 불러오세요...",
+          "expectedLabel": "2. 내가 의도한 정답 문장",
+          "expectedPlaceholder": "실제로 의도한 올바른 표기로 문장을 고쳐 적어 주세요...",
+          "previewTitle": "현재 사전 적용 시뮬레이션",
+          "noRulesMatched": "이 문장에 적용된 사전 규칙이 없습니다.",
+          "matchedRule": "{{wrong}} → {{correct}} ({{count}}회)",
+          "extractBtn": "차이 비교 및 후보 추출",
+          "noDiffFound": "추출할 만한 단어 차이가 없습니다.",
+          "candidatesTitle": "추출된 교정 후보 ({{count}}개)",
+          "addToDictionary": "사전에 추가",
+          "addedToDictionary": "추가됨",
+          "addToCustomWords": "+ 사용자 단어"
         }
       },
       "voiceActivityDetection": {

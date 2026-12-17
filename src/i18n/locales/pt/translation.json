@@ -704,6 +704,27 @@
           "approve": "Approve rule",
           "ignore": "Ignore candidate",
           "approvedToast": "Approved \"{{wrong}} → {{correct}}\" into dictionary"
+        },
+        "shortFuzzyHint": "Terms under 3 Hangul syllables run as Exact match to avoid false positives.",
+        "calibration": {
+          "toggle": "Calibration Lab",
+          "title": "Dictation Calibration & Rule Tester",
+          "subtitle": "Compare what speech recognition output against what you intended, inspect which rules fire, and add safe rules in one click.",
+          "loadLastRaw": "Load Last Raw STT",
+          "noLastRaw": "No recent dictation recorded in this session yet.",
+          "spokenLabel": "1. Speech Recognition Output (Before / Test Input)",
+          "spokenPlaceholder": "Dictate here or paste/load the raw misrecognized sentence...",
+          "expectedLabel": "2. Intended Correct Text",
+          "expectedPlaceholder": "Write or fix the sentence as you actually meant it...",
+          "previewTitle": "Dictionary Preview",
+          "noRulesMatched": "No dictionary rules matched this text.",
+          "matchedRule": "{{wrong}} → {{correct}} ({{count}}x)",
+          "extractBtn": "Compare & Extract Rules",
+          "noDiffFound": "No differences found to extract.",
+          "candidatesTitle": "Extracted Candidates ({{count}})",
+          "addToDictionary": "Add Rule",
+          "addedToDictionary": "Added",
+          "addToCustomWords": "+ Custom Word"
         }
       }
     },

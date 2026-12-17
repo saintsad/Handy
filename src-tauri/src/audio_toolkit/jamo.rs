@@ -449,6 +449,18 @@ fn trim_token_punctuation(token: &str) -> (&str, &str, &str) {
     (&token[..start], &token[start..end], &token[end..])
 }
 
+/// Minimum Jamo/alphanumeric unit count required for fuzzy matching.
+/// 7 units corresponds to roughly 3 Hangul syllables (e.g. "핸디투", "클로드"),
+/// preventing 1-2 syllable rules like "고정" or "오토" from corrupting unrelated
+/// common Korean words such as "교정" or "오타".
+pub const MIN_JAMO_FUZZY_UNITS: usize = 7;
+
+/// Returns `true` when `term` contains Hangul and is long enough for safe
+/// Jamo fuzzy matching without risking short-word collisions.
+pub fn is_safe_for_jamo_fuzzy(term: &str) -> bool {
+    contains_hangul(term) && decompose_to_jamo_units(term).len() >= MIN_JAMO_FUZZY_UNITS
+}
+
 /// Applies Jamo-based fuzzy matching on a raw text segment for a single `wrong -> correct` rule.
 /// Checks both 1-token (with optional Korean particle split) and up to 3-token n-grams.
 pub fn replace_jamo_fuzzy_segmented(
@@ -458,9 +470,7 @@ pub fn replace_jamo_fuzzy_segmented(
     threshold: f64,
 ) -> (Vec<(bool, String)>, u64) {
     let wrong_units = decompose_to_jamo_units(wrong);
-    // Require at least 2 Hangul syllables (4+ Jamo units) or 4 units overall to prevent
-    // short false positives.
-    if wrong_units.len() < 4 || segment.trim().is_empty() {
+    if wrong_units.len() < MIN_JAMO_FUZZY_UNITS || segment.trim().is_empty() {
         return (vec![(false, segment.to_string())], 0);
     }
 
@@ -546,7 +556,7 @@ pub fn replace_jamo_fuzzy_segmented(
 
                 let len_diff = cand_units.len().abs_diff(wrong_units.len());
                 let max_units = cand_units.len().max(wrong_units.len());
-                if len_diff > (max_units / 3).max(2) {
+                if len_diff > (max_units / 4).max(1) {
                     continue;
                 }
 
@@ -656,6 +666,16 @@ mod tests {
         assert_eq!(hits, 1);
         let text: String = segs.into_iter().map(|(_, s)| s).collect();
         assert_eq!(text, "Antigravity에서 실행했다.");
+    }
+
+    #[test]
+    fn jamo_fuzzy_skips_short_two_syllable_rules_to_avoid_collisions() {
+        // 2-syllable words ("고정" = 5 jamo) must not fuzzy-overwrite "교정".
+        let (segs, hits) =
+            replace_jamo_fuzzy_segmented("오타 교정 기능이 안 돼요", "고정", "과정", 0.22);
+        assert_eq!(hits, 0);
+        let text: String = segs.into_iter().map(|(_, s)| s).collect();
+        assert_eq!(text, "오타 교정 기능이 안 돼요");
     }
 
     #[test]

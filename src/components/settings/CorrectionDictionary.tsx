@@ -6,9 +6,11 @@ import {
   Copy,
   ExternalLink,
   FileCode2,
+  FlaskConical,
   Pencil,
   Plus,
   RefreshCw,
+  RotateCcw,
   Sparkles,
   Trash2,
   Upload,
@@ -19,7 +21,9 @@ import {
   events,
   type CandidateCategory,
   type CandidateConfidence,
+  type CorrectionCandidate,
   type CorrectionEntry,
+  type DictionaryPreviewResult,
   type DictionarySyncStatus,
   type MatchMode,
   type ReviewCandidate,
@@ -42,7 +46,7 @@ interface CorrectionDictionaryProps {
 const containsHangul = (text: string): boolean => /[\uAC00-\uD7A3]/.test(text);
 
 const inferDefaultMatchMode = (wrong: string): MatchMode =>
-  containsHangul(wrong) && [...wrong.trim()].length >= 2
+  containsHangul(wrong) && [...wrong.trim()].length >= 3
     ? "jamo_fuzzy"
     : "exact";
 
@@ -82,6 +86,23 @@ export const CorrectionDictionary: React.FC<CorrectionDictionaryProps> =
     // Import panel state
     const [showImport, setShowImport] = useState(false);
     const [importText, setImportText] = useState("");
+
+    // Calibration Lab state (manual spoken vs. expected training & rule tester)
+    const [showCalibration, setShowCalibration] = useState(false);
+    const [calSpoken, setCalSpoken] = useState("");
+    const [calExpected, setCalExpected] = useState("");
+    const [calPreview, setCalPreview] =
+      useState<DictionaryPreviewResult | null>(null);
+    const [calCandidates, setCalCandidates] = useState<CorrectionCandidate[]>(
+      [],
+    );
+    const [calDrafts, setCalDrafts] = useState<
+      Record<number, { wrong: string; correct: string; mode: MatchMode }>
+    >({});
+    const [calAddedIndices, setCalAddedIndices] = useState<Set<number>>(
+      () => new Set(),
+    );
+    const [calLoadingLast, setCalLoadingLast] = useState(false);
 
     const modeOptions: DropdownOption[] = useMemo(
       () => [
@@ -452,6 +473,116 @@ export const CorrectionDictionary: React.FC<CorrectionDictionaryProps> =
       }
     };
 
+    useEffect(() => {
+      if (!showCalibration || !calSpoken.trim()) {
+        setCalPreview(null);
+        return;
+      }
+      let cancelled = false;
+      const timer = setTimeout(() => {
+        void commands
+          .previewDictionaryCorrection(calSpoken)
+          .then((res) => {
+            if (!cancelled) setCalPreview(res);
+          })
+          .catch(console.error);
+      }, 150);
+      return () => {
+        cancelled = true;
+        clearTimeout(timer);
+      };
+    }, [showCalibration, calSpoken, entries]);
+
+    const handleLoadLastRaw = async () => {
+      if (calLoadingLast) return;
+      setCalLoadingLast(true);
+      try {
+        const cap = await commands.getLastSttCapture();
+        if (!cap) {
+          notify({
+            title: t(
+              "settings.advanced.correctionDictionary.calibration.noLastRaw",
+            ),
+          });
+          return;
+        }
+        const preview = await commands
+          .previewDictionaryCorrection(cap.raw_stt_text)
+          .catch(() => null);
+        const appliedText = preview ? preview.output : cap.corrected_text;
+        setCalSpoken(cap.raw_stt_text);
+        setCalExpected(appliedText);
+        if (preview) {
+          setCalPreview(preview);
+        }
+        setCalCandidates([]);
+        setCalDrafts({});
+        setCalAddedIndices(new Set());
+      } finally {
+        setCalLoadingLast(false);
+      }
+    };
+
+    const handleExtractCalibration = async () => {
+      const s = calSpoken.trim();
+      const e = calExpected.trim();
+      if (!s || !e) return;
+      const cands = await commands.extractCalibrationCandidates(s, e);
+      setCalCandidates(cands);
+      const nextDrafts: Record<
+        number,
+        { wrong: string; correct: string; mode: MatchMode }
+      > = {};
+      cands.forEach((c, idx) => {
+        nextDrafts[idx] = {
+          wrong: c.wrong,
+          correct: c.correct,
+          mode: c.suggested_mode,
+        };
+      });
+      setCalDrafts(nextDrafts);
+      setCalAddedIndices(new Set());
+      if (cands.length === 0) {
+        notify({
+          title: t(
+            "settings.advanced.correctionDictionary.calibration.noDiffFound",
+          ),
+        });
+      }
+    };
+
+    const handleAddCalCandidate = async (idx: number) => {
+      const draft = calDrafts[idx];
+      if (!draft || busy) return;
+      const w = draft.wrong.trim();
+      const c = draft.correct.trim();
+      if (!w || !c || w === c) return;
+      setBusy(true);
+      try {
+        const res = await commands.addDictionaryEntry({
+          wrong: w,
+          correct: c,
+          match_mode: draft.mode,
+          case_sensitive: false,
+          enabled: true,
+          source: "manual",
+          notes: "교정 학습 랩 수동 비교",
+        });
+        if (res.status === "ok") {
+          const addedEntry = res.data;
+          setEntries((prev) => [
+            addedEntry,
+            ...prev.filter((e) => e.id !== addedEntry.id),
+          ]);
+          setCalAddedIndices((prev) => new Set(prev).add(idx));
+        } else {
+          notify({ title: res.error });
+        }
+      } finally {
+        setBusy(false);
+      }
+    };
+
     const filteredEntries = useMemo(() => {
       const q = searchQuery.trim().toLowerCase();
       if (!q) return entries;
@@ -698,6 +829,19 @@ export const CorrectionDictionary: React.FC<CorrectionDictionaryProps> =
             </span>
             <div className="flex flex-wrap items-center gap-1.5">
               <Button
+                variant={showCalibration ? "primary" : "secondary"}
+                size="sm"
+                onClick={() => setShowCalibration((prev) => !prev)}
+                className="inline-flex items-center gap-1.5"
+              >
+                <FlaskConical className="w-3.5 h-3.5" />
+                <span>
+                  {t(
+                    "settings.advanced.correctionDictionary.calibration.toggle",
+                  )}
+                </span>
+              </Button>
+              <Button
                 variant="secondary"
                 size="sm"
                 onClick={handleOpenFile}
@@ -769,6 +913,228 @@ export const CorrectionDictionary: React.FC<CorrectionDictionaryProps> =
             </div>
           )}
 
+          {/* Calibration Lab & Rule Tester drawer */}
+          {showCalibration && (
+            <div className="p-3.5 rounded-lg border border-logo-primary/30 bg-logo-primary/5 space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-text">
+                    <FlaskConical className="w-3.5 h-3.5 text-logo-primary" />
+                    <span>
+                      {t(
+                        "settings.advanced.correctionDictionary.calibration.title",
+                      )}
+                    </span>
+                  </div>
+                  <p className="text-xs text-ink-3">
+                    {t(
+                      "settings.advanced.correctionDictionary.calibration.subtitle",
+                    )}
+                  </p>
+                </div>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => void handleLoadLastRaw()}
+                  disabled={calLoadingLast}
+                  className="inline-flex items-center gap-1 shrink-0"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>
+                    {t(
+                      "settings.advanced.correctionDictionary.calibration.loadLastRaw",
+                    )}
+                  </span>
+                </Button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-ink-2">
+                    {t(
+                      "settings.advanced.correctionDictionary.calibration.spokenLabel",
+                    )}
+                  </label>
+                  <Textarea
+                    value={calSpoken}
+                    onChange={(e) => setCalSpoken(e.target.value)}
+                    placeholder={t(
+                      "settings.advanced.correctionDictionary.calibration.spokenPlaceholder",
+                    )}
+                    rows={3}
+                    className="w-full text-xs"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-ink-2">
+                    {t(
+                      "settings.advanced.correctionDictionary.calibration.expectedLabel",
+                    )}
+                  </label>
+                  <Textarea
+                    value={calExpected}
+                    onChange={(e) => setCalExpected(e.target.value)}
+                    placeholder={t(
+                      "settings.advanced.correctionDictionary.calibration.expectedPlaceholder",
+                    )}
+                    rows={3}
+                    className="w-full text-xs"
+                  />
+                </div>
+              </div>
+
+              {calPreview && (
+                <div className="rounded-md border border-line bg-background p-2.5 space-y-1.5">
+                  <div className="text-xs font-medium text-ink-2">
+                    {t(
+                      "settings.advanced.correctionDictionary.calibration.previewTitle",
+                    )}
+                  </div>
+                  <p className="text-xs text-text whitespace-pre-wrap break-words">
+                    {calPreview.output}
+                  </p>
+                  {calPreview.applied_rules.length === 0 ? (
+                    <p className="text-[11px] text-ink-3">
+                      {t(
+                        "settings.advanced.correctionDictionary.calibration.noRulesMatched",
+                      )}
+                    </p>
+                  ) : (
+                    <div className="flex flex-wrap gap-1 pt-0.5">
+                      {calPreview.applied_rules.map((trace) => (
+                        <Badge
+                          key={trace.rule_id}
+                          variant="secondary"
+                          className="text-[11px] px-1.5 py-0.5"
+                        >
+                          {t(
+                            "settings.advanced.correctionDictionary.calibration.matchedRule",
+                            {
+                              wrong: trace.wrong,
+                              correct: trace.correct,
+                              count: trace.hits,
+                            },
+                          )}{" "}
+                          · {modeLabel(trace.match_mode)}
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="flex justify-end">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => void handleExtractCalibration()}
+                  disabled={!calSpoken.trim() || !calExpected.trim()}
+                >
+                  {t(
+                    "settings.advanced.correctionDictionary.calibration.extractBtn",
+                  )}
+                </Button>
+              </div>
+
+              {calCandidates.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-xs font-medium text-ink-2">
+                    {t(
+                      "settings.advanced.correctionDictionary.calibration.candidatesTitle",
+                      { count: calCandidates.length },
+                    )}
+                  </div>
+                  <div className="space-y-1.5">
+                    {calCandidates.map((cand, idx) => {
+                      const draft = calDrafts[idx] ?? {
+                        wrong: cand.wrong,
+                        correct: cand.correct,
+                        mode: cand.suggested_mode,
+                      };
+                      const isAdded =
+                        cand.already_in_dictionary || calAddedIndices.has(idx);
+                      return (
+                        <div
+                          key={`${cand.wrong}-${cand.correct}-${idx}`}
+                          className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 items-center rounded-md border border-line bg-background p-2"
+                        >
+                          <div className="sm:col-span-4">
+                            <Input
+                              type="text"
+                              value={draft.wrong}
+                              onChange={(e) =>
+                                setCalDrafts((prev) => ({
+                                  ...prev,
+                                  [idx]: { ...draft, wrong: e.target.value },
+                                }))
+                              }
+                              variant="compact"
+                              className="w-full"
+                              disabled={busy || isAdded}
+                            />
+                          </div>
+                          <div className="sm:col-span-4">
+                            <Input
+                              type="text"
+                              value={draft.correct}
+                              onChange={(e) =>
+                                setCalDrafts((prev) => ({
+                                  ...prev,
+                                  [idx]: { ...draft, correct: e.target.value },
+                                }))
+                              }
+                              variant="compact"
+                              className="w-full"
+                              disabled={busy || isAdded}
+                            />
+                          </div>
+                          <div className="sm:col-span-2">
+                            <Dropdown
+                              options={modeOptions}
+                              selectedValue={draft.mode}
+                              onSelect={(val) =>
+                                setCalDrafts((prev) => ({
+                                  ...prev,
+                                  [idx]: { ...draft, mode: val as MatchMode },
+                                }))
+                              }
+                              tone="neutral"
+                              disabled={busy || isAdded}
+                              className="w-full"
+                            />
+                          </div>
+                          <div className="sm:col-span-2 flex justify-end">
+                            <Button
+                              variant={isAdded ? "secondary" : "primary"}
+                              size="sm"
+                              onClick={() => void handleAddCalCandidate(idx)}
+                              disabled={
+                                isAdded ||
+                                busy ||
+                                !draft.wrong.trim() ||
+                                !draft.correct.trim() ||
+                                draft.wrong.trim() === draft.correct.trim()
+                              }
+                              className="w-full"
+                            >
+                              {isAdded
+                                ? t(
+                                    "settings.advanced.correctionDictionary.calibration.addedToDictionary",
+                                  )
+                                : t(
+                                    "settings.advanced.correctionDictionary.calibration.addToDictionary",
+                                  )}
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Add new rule row */}
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
             <div className="sm:col-span-4">
@@ -817,7 +1183,12 @@ export const CorrectionDictionary: React.FC<CorrectionDictionaryProps> =
                 variant="primary"
                 size="md"
                 onClick={handleAdd}
-                disabled={!wrong.trim() || !correct.trim() || busy}
+                disabled={
+                  !wrong.trim() ||
+                  !correct.trim() ||
+                  wrong.trim() === correct.trim() ||
+                  busy
+                }
                 className="w-full inline-flex items-center justify-center gap-1"
               >
                 <Plus className="w-3.5 h-3.5" />
@@ -825,6 +1196,15 @@ export const CorrectionDictionary: React.FC<CorrectionDictionaryProps> =
               </Button>
             </div>
           </div>
+
+          {matchMode === "jamo_fuzzy" &&
+            containsHangul(wrong) &&
+            [...wrong.trim()].length > 0 &&
+            [...wrong.trim()].length < 3 && (
+              <p className="text-[11px] text-ink-3">
+                {t("settings.advanced.correctionDictionary.shortFuzzyHint")}
+              </p>
+            )}
 
           <Input
             type="text"

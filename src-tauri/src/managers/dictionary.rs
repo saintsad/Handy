@@ -13,8 +13,8 @@ use tauri::AppHandle;
 use tauri_specta::Event;
 
 use crate::audio_toolkit::jamo::{
-    contains_hangul, decompose_to_jamo_units, jamo_normalized_distance, replace_exact_segmented,
-    replace_jamo_fuzzy_segmented, split_korean_particle,
+    decompose_to_jamo_units, is_safe_for_jamo_fuzzy, jamo_normalized_distance,
+    replace_exact_segmented, replace_jamo_fuzzy_segmented, split_korean_particle,
 };
 
 const DICTIONARY_FILE_NAME: &str = "dictionary.json";
@@ -168,6 +168,22 @@ pub struct CorrectionCandidate {
     pub correct: String,
     pub suggested_mode: MatchMode,
     pub already_in_dictionary: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct DictionaryMatchTrace {
+    pub rule_id: String,
+    pub wrong: String,
+    pub correct: String,
+    pub match_mode: MatchMode,
+    pub hits: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct DictionaryPreviewResult {
+    pub input: String,
+    pub output: String,
+    pub applied_rules: Vec<DictionaryMatchTrace>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type, tauri_specta::Event)]
@@ -548,13 +564,53 @@ impl DictionaryManager {
                 .then_with(|| b.wrong.chars().count().cmp(&a.wrong.chars().count()))
         });
 
-        let (output, hit_counts) = apply_rules_to_text(text, &rules);
+        let (output, traces) = apply_rules_to_text_traced(text, &rules);
 
-        if !hit_counts.is_empty() {
+        if !traces.is_empty() {
+            let hit_counts: HashMap<String, u64> =
+                traces.into_iter().map(|t| (t.rule_id, t.hits)).collect();
             self.record_hits(&hit_counts);
         }
 
         output
+    }
+
+    /// Runs enabled dictionary rules on `text` without recording hit counts,
+    /// returning both the resulting text and the exact list of rules that fired.
+    pub fn preview_corrections(&self, text: &str) -> DictionaryPreviewResult {
+        if text.trim().is_empty() {
+            return DictionaryPreviewResult {
+                input: text.to_string(),
+                output: text.to_string(),
+                applied_rules: Vec::new(),
+            };
+        }
+
+        let mut rules: Vec<CorrectionEntry> = {
+            let guard = self.entries.read().expect("dictionary RwLock poisoned");
+            guard.iter().filter(|e| e.enabled).cloned().collect()
+        };
+
+        if rules.is_empty() {
+            return DictionaryPreviewResult {
+                input: text.to_string(),
+                output: text.to_string(),
+                applied_rules: Vec::new(),
+            };
+        }
+
+        rules.sort_by(|a, b| {
+            mode_priority(a.match_mode)
+                .cmp(&mode_priority(b.match_mode))
+                .then_with(|| b.wrong.chars().count().cmp(&a.wrong.chars().count()))
+        });
+
+        let (output, applied_rules) = apply_rules_to_text_traced(text, &rules);
+        DictionaryPreviewResult {
+            input: text.to_string(),
+            output,
+            applied_rules,
+        }
     }
 
     /// Extracts candidate `(wrong -> correct)` replacement pairs from a manual
@@ -562,6 +618,81 @@ impl DictionaryManager {
     pub fn extract_candidates(&self, before: &str, after: &str) -> Vec<CorrectionCandidate> {
         let guard = self.entries.read().expect("dictionary RwLock poisoned");
         extract_correction_candidates(before, after, &guard)
+    }
+
+    /// Extracts calibration candidates from `(spoken_text -> expected_text)`,
+    /// filtering out replacements that active dictionary rules already resolved
+    /// identically in `expected_text` so users only see newly edited fixes.
+    pub fn extract_calibration_candidates(
+        &self,
+        spoken_text: &str,
+        expected_text: &str,
+    ) -> Vec<CorrectionCandidate> {
+        let raw_cands = self.extract_candidates(spoken_text, expected_text);
+        if raw_cands.is_empty() {
+            return raw_cands;
+        }
+        let preview = self.preview_corrections(spoken_text);
+        if preview.applied_rules.is_empty() || preview.output == spoken_text {
+            return raw_cands;
+        }
+        let post_cands = self.extract_candidates(&preview.output, expected_text);
+        if post_cands.is_empty() {
+            return Vec::new();
+        }
+
+        let guard = self.entries.read().expect("dictionary RwLock poisoned");
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+
+        for post in post_cands {
+            let post_w_lower = post.wrong.to_lowercase();
+            let post_c_lower = post.correct.to_lowercase();
+
+            // Skip if an active rule misfired (`rule.wrong -> post.wrong`) and the user
+            // simply reverted `post.wrong` back to `rule.wrong`.
+            if preview.applied_rules.iter().any(|r| {
+                r.correct.to_lowercase() == post_w_lower && r.wrong.to_lowercase() == post_c_lower
+            }) {
+                continue;
+            }
+
+            // Pick the sharper (shorter) hunk between `post` and any matching `raw_cand`:
+            // - If a rule already fixed an adjacent token, `post` is shorter.
+            // - If a rule misfired on an adjacent unchanged token (or replaced with a wrong value),
+            //   `raw` has the sharper or original `wrong` term.
+            let raw_match = raw_cands.iter().find(|r| {
+                let rc = r.correct.to_lowercase();
+                rc == post_c_lower || rc.contains(&post_c_lower) || post_c_lower.contains(&rc)
+            });
+
+            let (chosen_wrong, chosen_correct) = match raw_match {
+                Some(raw) if raw.correct.chars().count() <= post.correct.chars().count() => {
+                    (raw.wrong.clone(), raw.correct.clone())
+                }
+                _ => (post.wrong.clone(), post.correct.clone()),
+            };
+
+            if chosen_wrong == chosen_correct {
+                continue;
+            }
+            let key = (chosen_wrong.to_lowercase(), chosen_correct.to_lowercase());
+            if !seen.insert(key) {
+                continue;
+            }
+            let already = guard.iter().any(|e| {
+                e.wrong.to_lowercase() == chosen_wrong.to_lowercase()
+                    && e.correct.to_lowercase() == chosen_correct.to_lowercase()
+            });
+            out.push(CorrectionCandidate {
+                suggested_mode: default_match_mode(&chosen_wrong),
+                wrong: chosen_wrong,
+                correct: chosen_correct,
+                already_in_dictionary: already,
+            });
+        }
+
+        out
     }
 
     /// Selects the top-`limit` enabled dictionary entries most relevant to `text`
@@ -870,7 +1001,7 @@ fn mode_priority(mode: MatchMode) -> u8 {
 }
 
 fn default_match_mode(wrong: &str) -> MatchMode {
-    if contains_hangul(wrong) && wrong.chars().count() >= 2 {
+    if is_safe_for_jamo_fuzzy(wrong) {
         MatchMode::JamoFuzzy
     } else {
         MatchMode::Exact
@@ -898,6 +1029,11 @@ fn validate_pair(wrong: &str, correct: &str) -> Result<()> {
     }
     if correct.is_empty() {
         return Err(anyhow!("Replacement term cannot be empty"));
+    }
+    if wrong == correct {
+        return Err(anyhow!(
+            "Misrecognized and replacement terms cannot be identical"
+        ));
     }
     if wrong.chars().count() > 120 || correct.chars().count() > 120 {
         return Err(anyhow!("Term length must be 120 characters or fewer"));
@@ -1032,12 +1168,12 @@ fn replace_regex_segmented(
     (out, hits)
 }
 
-pub(crate) fn apply_rules_to_text(
+pub(crate) fn apply_rules_to_text_traced(
     text: &str,
     rules: &[CorrectionEntry],
-) -> (String, HashMap<String, u64>) {
+) -> (String, Vec<DictionaryMatchTrace>) {
     let mut segments = vec![TextSegment::Raw(text.to_string())];
-    let mut hit_counts: HashMap<String, u64> = HashMap::new();
+    let mut traces: Vec<DictionaryMatchTrace> = Vec::new();
 
     for rule in rules {
         if !rule.enabled {
@@ -1105,7 +1241,13 @@ pub(crate) fn apply_rules_to_text(
         }
 
         if rule_hits > 0 {
-            *hit_counts.entry(rule.id.clone()).or_insert(0) += rule_hits;
+            traces.push(DictionaryMatchTrace {
+                rule_id: rule.id.clone(),
+                wrong: rule.wrong.clone(),
+                correct: rule.correct.clone(),
+                match_mode: rule.match_mode,
+                hits: rule_hits,
+            });
         }
         segments = next_segments;
     }
@@ -1118,7 +1260,7 @@ pub(crate) fn apply_rules_to_text(
         .collect::<Vec<_>>()
         .join("");
 
-    (result, hit_counts)
+    (result, traces)
 }
 
 /// Token-level LCS diff that extracts localized `(wrong -> correct)` replacement
@@ -1416,7 +1558,7 @@ mod tests {
                 notes: Some("자주 틀리는 단어".to_string()),
             })
             .unwrap();
-        assert_eq!(e1.match_mode, MatchMode::JamoFuzzy);
+        assert_eq!(e1.match_mode, MatchMode::Exact);
 
         let e2 = mgr
             .add_entry(NewCorrectionEntry {
@@ -1606,6 +1748,37 @@ mod tests {
         let relevant = mgr.relevant_entries_for_text("끌로드한테 코드 리뷰를 부탁했다.", 5);
         assert_eq!(relevant.len(), 1);
         assert_eq!(relevant[0].correct, "Claude");
+
+        let preview = mgr.preview_corrections("안티그레비티에서 끌로드한테 물어봤다.");
+        assert_eq!(preview.output, "Antigravity에서 Claude한테 물어봤다.");
+        assert_eq!(preview.applied_rules.len(), 2);
+        // Preview must not increment persisted hit counts
+        assert!(mgr.list_entries().iter().all(|e| e.hit_count == 0));
+
+        // Calibration extraction skips already-fixed Antigravity, keeps only new 오피디언 -> 옵시디언
+        let cal_cands = mgr.extract_calibration_candidates(
+            "안티그레비티에서 오피디언을 열었다.",
+            "Antigravity에서 옵시디언을 열었다.",
+        );
+        assert_eq!(cal_cands.len(), 1);
+        assert_eq!(cal_cands[0].wrong, "오피디언");
+        assert_eq!(cal_cands[0].correct, "옵시디언");
+
+        // Calibration extraction ignores reverted misfires (when spoken already equals expected)
+        mgr.add_entry(NewCorrectionEntry {
+            wrong: "고정".to_string(),
+            correct: "과정".to_string(),
+            match_mode: Some(MatchMode::Exact),
+            case_sensitive: None,
+            enabled: None,
+            source: None,
+            notes: None,
+        })
+        .unwrap();
+        let reverted = mgr.extract_calibration_candidates("고정 오피디언", "고정 옵시디언");
+        assert_eq!(reverted.len(), 1);
+        assert_eq!(reverted[0].wrong, "오피디언");
+        assert_eq!(reverted[0].correct, "옵시디언");
 
         let _ = fs::remove_file(path);
     }

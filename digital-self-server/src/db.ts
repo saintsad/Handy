@@ -992,8 +992,8 @@ export class DigitalSelfStore {
     if (mode === "exact" || mode === "jamo_fuzzy" || mode === "regex") {
       return mode;
     }
-    const hasHangul = /[\uac00-\ud7a3\u3131-\u318e]/.test(wrong);
-    return hasHangul && wrong.length >= 2 ? "jamo_fuzzy" : "exact";
+    const hasHangul = /[\uac00-\ud7a3]/.test(wrong);
+    return hasHangul && [...wrong].length >= 3 ? "jamo_fuzzy" : "exact";
   }
 
   private normalizeEntrySource(source?: string): EntrySource {
@@ -1092,6 +1092,11 @@ export class DigitalSelfStore {
     const correct = this.normalizeTerm(input.correct);
     if (!wrong) throw new Error("Misrecognized term cannot be empty.");
     if (!correct) throw new Error("Replacement term cannot be empty.");
+    if (wrong === correct) {
+      throw new Error(
+        "Misrecognized and replacement terms cannot be identical.",
+      );
+    }
     if (wrong.length > 120 || correct.length > 120) {
       throw new Error("Term length must be 120 characters or fewer.");
     }
@@ -1191,6 +1196,11 @@ export class DigitalSelfStore {
         : current.correct;
     if (!wrong || !correct) {
       throw new Error("Both misrecognized and replacement terms are required.");
+    }
+    if (wrong === correct) {
+      throw new Error(
+        "Misrecognized and replacement terms cannot be identical.",
+      );
     }
     const matchMode = patch.match_mode ?? current.match_mode;
     if (matchMode === "regex") {

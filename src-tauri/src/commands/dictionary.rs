@@ -1,12 +1,13 @@
 use crate::managers::dictionary::{
     AnalyzeCorrectionsSummary, CandidateCategory, CandidateConfidence, CandidateStatus,
-    CorrectionEntry, DictionaryImportResult, DictionaryManager, MatchMode, NewCorrectionEntry,
-    NewReviewCandidate, ResolveReviewCandidateResult, ReviewCandidate, ReviewCandidateAction,
-    UpdateCorrectionEntry,
+    CorrectionCandidate, CorrectionEntry, DictionaryImportResult, DictionaryManager,
+    DictionaryPreviewResult, MatchMode, NewCorrectionEntry, NewReviewCandidate,
+    ResolveReviewCandidateResult, ReviewCandidate, ReviewCandidateAction, UpdateCorrectionEntry,
 };
 use crate::managers::digital_self::DigitalSelfManager;
 use crate::managers::digital_self_server::{self, ServerAnalyzeTextItem};
 use crate::managers::history::HistoryManager;
+use crate::managers::transcription::{LastSttCapture, TranscriptionManager};
 use crate::settings::{get_settings, APPLE_INTELLIGENCE_PROVIDER_ID};
 use log::warn;
 use serde::{Deserialize, Serialize};
@@ -207,6 +208,33 @@ pub fn get_dictionary_file_path(
         .to_str()
         .map(str::to_string)
         .ok_or_else(|| "Invalid dictionary file path".to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn preview_dictionary_correction(
+    dictionary: State<'_, Arc<DictionaryManager>>,
+    text: String,
+) -> DictionaryPreviewResult {
+    dictionary.preview_corrections(&text)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn extract_calibration_candidates(
+    dictionary: State<'_, Arc<DictionaryManager>>,
+    spoken_text: String,
+    expected_text: String,
+) -> Vec<CorrectionCandidate> {
+    dictionary.extract_calibration_candidates(&spoken_text, &expected_text)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_last_stt_capture(
+    transcription_manager: State<'_, Arc<TranscriptionManager>>,
+) -> Option<LastSttCapture> {
+    transcription_manager.last_stt_capture()
 }
 
 #[tauri::command]
@@ -420,8 +448,10 @@ pub async fn analyze_history_for_corrections(
         "1. 교정 사전 후보에는 반드시 재사용 가능한 1~4어절 단어/구절 단위만 추출하세요.",
         "2. 양쪽에 공통으로 붙은 한국어 조사(은/는/이/가/을/를/에서/으로 등)는 떼고 어간만 추출하세요.",
         "3. 단순 띄어쓰기, 문장부호, 어미 변화는 corrected_text에만 반영하고 candidates에는 넣지 마세요.",
-        "4. confidence는 high/medium/low 중 하나로 표시해 긴가민가한 항목을 사용자가 최종 판단하게 하세요.",
-        "5. category는 proper_noun, typo, spacing_grammar 중 하나로 분류하세요.",
+        "4. 고정·학생·자녀·무대·로고·애플·취업·오토·웃다·사설·틀린·지고 등 일상 한국어/외래어 정상 단어를 wrong으로 넣지 마세요. 문맥 추측이 빗나가면 다른 발화에서 정상 단어가 파괴됩니다.",
+        "5. suggested_mode 규칙: 3글자 이상의 한글 고유명사/음차 오인식만 jamo_fuzzy로 제안하고, 1~2글자 단어·영문·혼합 표기는 반드시 exact로 제안하세요.",
+        "6. confidence는 high/medium/low 중 하나로 표시해 긴가민가한 항목을 사용자가 최종 판단하게 하세요.",
+        "7. category는 proper_noun, typo, spacing_grammar 중 하나로 분류하세요.",
         glossary_section.as_str(),
     ]
     .join("\n");

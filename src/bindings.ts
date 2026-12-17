@@ -1351,6 +1351,15 @@ async openDictionaryFile() : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+async previewDictionaryCorrection(text: string) : Promise<DictionaryPreviewResult> {
+    return await TAURI_INVOKE("preview_dictionary_correction", { text });
+},
+async extractCalibrationCandidates(spokenText: string, expectedText: string) : Promise<CorrectionCandidate[]> {
+    return await TAURI_INVOKE("extract_calibration_candidates", { spokenText, expectedText });
+},
+async getLastSttCapture() : Promise<LastSttCapture | null> {
+    return await TAURI_INVOKE("get_last_stt_capture");
+},
 async getReviewCandidates(status: CandidateStatus | null) : Promise<Result<ReviewCandidate[], string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_review_candidates", { status }) };
@@ -1628,6 +1637,8 @@ export type CorrectionCandidate = { wrong: string; correct: string; suggested_mo
 export type CorrectionEntry = { id: string; wrong: string; correct: string; match_mode: MatchMode; case_sensitive: boolean; enabled: boolean; hit_count: number; source: EntrySource; notes: string | null; created_at: number; updated_at: number }
 export type CustomSounds = { start: boolean; stop: boolean }
 export type DictionaryImportResult = { added: number; updated: number; skipped: number; entries: CorrectionEntry[] }
+export type DictionaryMatchTrace = { rule_id: string; wrong: string; correct: string; match_mode: MatchMode; hits: number }
+export type DictionaryPreviewResult = { input: string; output: string; applied_rules: DictionaryMatchTrace[] }
 export type DictionarySyncStatus = { server_connected: boolean; server_url: string | null }
 export type DictionaryUpdatePayload = { action: "changed"; entries: CorrectionEntry[] }
 export type DigitalSelfOverview = { total_logs: number; pending_logs: number; total_words: number; synthesis_count: number; last_synthesis_at: number | null; export_dir: string; persona_markdown: string; standard_profile: StandardDigitalSelfProfile; universal_ai_context: string; recent_syntheses: SynthesisEntry[]; memory_stats: MemoryStatsSnapshot; core_memories: MemoryFragmentInfo[] }
@@ -1736,6 +1747,7 @@ export type LanguageStatus =
  * Auto can't work here; `language` is used instead.
  */
 { kind: "auto_unavailable"; language: string; reason: AutoUnavailableReason }
+export type LastSttCapture = { raw_stt_text: string; corrected_text: string; captured_at: number }
 export type LogLevel = "trace" | "debug" | "info" | "warn" | "error"
 export type MatchMode = "exact" | "jamo_fuzzy" | "regex"
 export type MemoryFragmentInfo = { id: number; voice_log_id: number | null; created_at: number; last_accessed: number; importance: number; category: string; memory_tier: MemoryTier; decay_rate: number; summary: string; facts: string[]; emotion: string | null; preferences: string[]; keywords: string[]; embedding_model: string | null; has_embedding: boolean }

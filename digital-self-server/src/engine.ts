@@ -1060,10 +1060,11 @@ export class DigitalSelfEngine {
         "1. 교정 사전(Dictionary) 후보에는 반드시 **재사용 가능한 단어/구절 단위(1~4어절)**만 추출하세요.",
         "2. 양쪽에 공통으로 붙은 한국어 조사(은/는/이/가/을/를/에서/으로/와/과 등)는 떼고 어간만 적으세요. (예: '우타가'->'오타가' 대신 '우타'->'오타')",
         "3. 단순 띄어쓰기, 문장부호, 어미 변화('했어'->'했습니다')는 `corrected_text`에는 반영하되, 사전에 들어가면 부작용이 크므로 `candidates`에 넣지 마세요. (정말 경계선인 경우만 `category: \"spacing_grammar\"`, `confidence: \"low\"`로 표시)",
-        "4. `confidence`: 명백한 오타/고유명사면 `high`, 문맥상 긴가민가하면 `medium` 또는 `low`로 표시해 사용자가 최종 판단하게 하세요.",
-        "5. `category`: 고유명사/외래어/브랜드/기술용어는 `proper_noun`, 발음 오인식/오탈자는 `typo`, 띄어쓰기/문법은 `spacing_grammar`.",
-        "6. `suggested_mode`: 한글 발음 오인식(2글자 이상)은 `jamo_fuzzy`, 영문/짧은 단어/정확 일치는 `exact`.",
-        "7. 이미 아래 기존 사전에 등록된 항목과 동일한 것은 제외하세요.",
+        "4. **안전 가드**: 고정·학생·자녀·무대·로고·애플·취업·오토·웃다·사설·틀린·지고 등 일상 한국어/외래어 정상 단어를 `wrong`으로 제안하지 마세요. 문맥 추측이 빗나가면 다른 발화에서 정상 단어가 파괴됩니다.",
+        "5. `confidence`: 명백한 오타/고유명사면 `high`, 문맥상 긴가민가하면 `medium` 또는 `low`로 표시해 사용자가 최종 판단하게 하세요.",
+        "6. `category`: 고유명사/외래어/브랜드/기술용어는 `proper_noun`, 발음 오인식/오탈자는 `typo`, 띄어쓰기/문법은 `spacing_grammar`.",
+        "7. `suggested_mode`: **3글자 이상의 한글 고유명사/음차 오인식**만 `jamo_fuzzy`, 1~2글자 단어·영문·정확 일치는 반드시 `exact`.",
+        "8. 이미 아래 기존 사전에 등록된 항목과 동일한 것은 제외하세요.",
         dictSummary ? `\n[기존 교정 사전]\n${dictSummary}` : "",
         "",
         "반드시 아래 JSON 형식만 출력하세요 (마크다운 설명 금지):",
@@ -1204,9 +1205,10 @@ export class DigitalSelfEngine {
                 "",
               );
               if (w && c && w !== c) {
-                const mode: MatchMode = /[\uac00-\ud7a3]/.test(w)
-                  ? "jamo_fuzzy"
-                  : "exact";
+                const mode: MatchMode =
+                  /[\uac00-\ud7a3]/.test(w) && [...w].length >= 3
+                    ? "jamo_fuzzy"
+                    : "exact";
                 const enqueued = this.store.enqueueCorrectionCandidate({
                   wrong: w,
                   correct: c,

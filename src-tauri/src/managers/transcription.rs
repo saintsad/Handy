@@ -279,6 +279,16 @@ pub struct TranscriptionManager {
     /// Handy's spoken-language detector, loaded in this process on first
     /// use and unloaded with the model.
     language_detector: Arc<LanguageDetector>,
+    /// Most recent dictation capture before vs. after dictionary corrections,
+    /// used by the Calibration Lab to inspect raw STT output.
+    last_stt_capture: Arc<Mutex<Option<LastSttCapture>>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct LastSttCapture {
+    pub raw_stt_text: String,
+    pub corrected_text: String,
+    pub captured_at: i64,
 }
 
 impl TranscriptionManager {
@@ -300,6 +310,7 @@ impl TranscriptionManager {
             active_stream_worker: Arc::new(AtomicU64::new(0)),
             job_active: Arc::new(AtomicBool::new(false)),
             language_detector: Arc::new(LanguageDetector::default()),
+            last_stt_capture: Arc::new(Mutex::new(None)),
         };
 
         // Start the idle watcher
@@ -1026,8 +1037,20 @@ impl TranscriptionManager {
             .setup
             .spoken_language(outcome.model_detected_language.as_deref());
         let dictionary = self.app_handle.try_state::<Arc<DictionaryManager>>();
-        let final_result =
-            finish_text_with_dictionary(outcome, &settings, dictionary.as_deref().map(Arc::as_ref));
+        let (final_result, pre_dictionary_text) = finish_text_with_dictionary_split(
+            outcome,
+            &settings,
+            dictionary.as_deref().map(Arc::as_ref),
+        );
+        if !pre_dictionary_text.is_empty() || !final_result.is_empty() {
+            if let Ok(mut guard) = self.last_stt_capture.lock() {
+                *guard = Some(LastSttCapture {
+                    raw_stt_text: pre_dictionary_text,
+                    corrected_text: final_result.clone(),
+                    captured_at: chrono::Utc::now().timestamp(),
+                });
+            }
+        }
 
         let translation_note = if settings.translate_to_english {
             " (translated)"
@@ -1060,6 +1083,15 @@ impl TranscriptionManager {
             text: final_result,
             language: Some(language),
         })
+    }
+
+    /// Returns the most recent dictation's pre-dictionary STT text and
+    /// post-dictionary text, if one has run in this session.
+    pub fn last_stt_capture(&self) -> Option<LastSttCapture> {
+        self.last_stt_capture
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
     }
 
     /// Decode a whole clip with the loaded model, loading it first if a load
@@ -1261,13 +1293,13 @@ struct RunOutcome {
     model_detected_language: Option<String>,
 }
 
-/// One transcription's final text: its output language resolved, then
-/// post-processed.
-fn finish_text_with_dictionary(
+/// One transcription's final text and pre-dictionary STT text: its output
+/// language resolved, then post-processed.
+fn finish_text_with_dictionary_split(
     outcome: RunOutcome,
     settings: &AppSettings,
     dictionary: Option<&DictionaryManager>,
-) -> String {
+) -> (String, String) {
     let RunOutcome {
         setup,
         text,
@@ -1275,15 +1307,28 @@ fn finish_text_with_dictionary(
     } = outcome;
     let output_language = setup.output_language(settings, model_detected_language);
     debug!("Output language evidence: {:?}", output_language);
-    // Skip fuzzy correction if the model already got the custom words.
-    post_process_transcription_text_with_dictionary(
-        text,
+    let custom_words_prompted = setup.custom_words_prompted();
+    let final_text = post_process_transcription_text_with_dictionary(
+        text.clone(),
         settings,
-        setup.custom_words_prompted(),
+        custom_words_prompted,
         &output_language,
         &setup.languages,
         dictionary,
-    )
+    );
+    let pre_dict_text = {
+        let mut no_custom_settings = settings.clone();
+        no_custom_settings.custom_words.clear();
+        post_process_transcription_text_with_dictionary(
+            text,
+            &no_custom_settings,
+            true,
+            &output_language,
+            &setup.languages,
+            None,
+        )
+    };
+    (final_text, pre_dict_text)
 }
 
 /// How every run of one transcription (each chunk, or a whole clip) is

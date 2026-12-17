@@ -10,6 +10,7 @@ pub mod cli;
 mod clipboard;
 mod commands;
 pub mod engine_supervisor;
+mod file_output;
 mod helpers;
 mod input;
 mod language_detection;
@@ -34,6 +35,7 @@ mod transcription_hook;
 mod tray;
 mod tray_i18n;
 mod utils;
+mod voice_trigger;
 pub mod webkit_renderer;
 
 pub use cli::CliArgs;
@@ -1146,6 +1148,8 @@ fn build_specta_builder() -> Builder<tauri::Wry> {
             shortcut::change_post_process_inject_dictionary_setting,
             shortcut::change_post_process_inject_digital_self_setting,
             shortcut::change_post_process_rewrite_selected_text_setting,
+            shortcut::change_voice_trigger_enabled_setting,
+            shortcut::change_voice_trigger_wake_words_setting,
             shortcut::change_experimental_enabled_setting,
             shortcut::change_post_process_base_url_setting,
             shortcut::change_post_process_api_format_setting,

@@ -788,7 +788,22 @@
         "createPrompt": "प्रम्प्ट बनाउनुहोस्",
         "cancel": "रद्द गर्नुहोस्",
         "selectToEdit": "विवरण हेर्न र सम्पादन गर्न माथिबाट प्रम्प्ट चयन गर्नुहोस्।",
-        "createFirst": "आफ्नो पहिलो पोस्ट-प्रोसेसिङ प्रम्प्ट बनाउन माथिको 'नयाँ प्रम्प्ट बनाउनुहोस्' क्लिक गर्नुहोस्।"
+        "createFirst": "आफ्नो पहिलो पोस्ट-प्रोसेसिङ प्रम्प्ट बनाउन माथिको 'नयाँ प्रम्प्ट बनाउनुहोस्' क्लिक गर्नुहोस्।",
+        "voiceTriggersLabel": "Voice Triggers",
+        "voiceTriggersPlaceholder": "inbox, save to inbox",
+        "voiceTriggersHint": "Comma-separated keywords paired with a wake word at the start or end of speech.",
+        "useLlmLabel": "Run LLM Post-Processing",
+        "useLlmHint": "Turn off to pass dictionary-corrected text directly to the output target without calling an LLM.",
+        "outputTargetLabel": "Output Action",
+        "outputTargetPaste": "Paste at Cursor",
+        "outputTargetAppendFile": "Append to File (Inbox)",
+        "outputFilePathLabel": "Target File Path",
+        "outputFilePathPlaceholder": "/path/to/Obsidian/01_Inbox.md",
+        "browseFile": "Browse",
+        "appendTemplateLabel": "Entry Format",
+        "appendTemplatePlaceholder": "- {{YYYY-MM-DD HH:mm}} {{text}}",
+        "appendTemplateHint": "Placeholders: {{YYYY-MM-DD HH:mm}}, {{date}}, {{time}}, {{text}}",
+        "voiceTriggerBadge": "Trigger: {{triggers}}"
       },
       "context": {
         "title": "Adaptive Context",
@@ -810,6 +825,18 @@
         "rewriteSelectedText": {
           "title": "Rewrite Selected Text Instead of Recording",
           "description": "When text is highlighted in the active app, pressing any profile hotkey rewrites the selected text with that profile's prompt and context instead of starting voice recording."
+        }
+      },
+      "voiceTriggers": {
+        "title": "Voice Triggers",
+        "enabled": {
+          "title": "Enable Voice Trigger Routing",
+          "description": "Speak a wake word paired with a processor's trigger at the start or end of normal dictation to run that processor automatically (e.g. \"Jarvis inbox, ...\" or \"..., Jarvis inbox\")."
+        },
+        "wakeWords": {
+          "title": "Wake Words",
+          "description": "Comma-separated wake words paired with a processor's voice triggers to prevent false positives in normal speech.",
+          "placeholder": "자비스, Jarvis"
         }
       }
     },
@@ -1233,7 +1260,9 @@
     "filePostProcessFailedTitle": "पोस्ट प्रोसेस बिना ट्रान्सक्राइब गरियो",
     "filePostProcessFailed": "पोस्ट प्रोसेस पूरा भएन, त्यसैले ट्रान्सक्रिप्ट जस्तो थियो त्यस्तै सुरक्षित गरियो।",
     "fileTranscriptionFailedTitle": "फाइल ट्रान्सक्रिप्सन गर्न सकिएन",
-    "transcriptionFailedTitle": "ट्रान्सक्रिप्सन गर्न सकिएन"
+    "transcriptionFailedTitle": "ट्रान्सक्रिप्सन गर्न सकिएन",
+    "fileAppendFailedTitle": "Failed to Save to File",
+    "fileAppendFailed": "Could not append the transcript to the target file. Check the file path in Post Process settings."
   },
   "notices": {
     "errorOne": "{{n}} त्रुटि",

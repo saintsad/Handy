@@ -5,7 +5,7 @@ use log::{debug, error, warn};
 use rodio::cpal::traits::HostTrait;
 use rodio::DeviceSinkBuilder;
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, Cursor, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::thread;
 use tauri::{AppHandle, Manager};
@@ -13,6 +13,7 @@ use tauri::{AppHandle, Manager};
 pub enum SoundType {
     Start,
     Stop,
+    Saved,
 }
 
 fn resolve_sound_path(
@@ -36,6 +37,7 @@ fn get_sound_path(settings: &AppSettings, sound_type: SoundType) -> String {
         (SoundTheme::Custom, SoundType::Stop) => "custom_stop.wav".to_string(),
         (_, SoundType::Start) => settings.sound_theme.to_start_path(),
         (_, SoundType::Stop) => settings.sound_theme.to_stop_path(),
+        (_, SoundType::Saved) => String::new(),
     }
 }
 
@@ -51,6 +53,15 @@ pub fn play_feedback_sound(app: &AppHandle, sound_type: SoundType) {
     if !settings.audio_feedback {
         return;
     }
+    if matches!(sound_type, SoundType::Saved) {
+        let app_handle = app.clone();
+        thread::spawn(move || {
+            if let Err(e) = play_saved_chime(&app_handle) {
+                error!("Failed to play saved chime: {}", e);
+            }
+        });
+        return;
+    }
     if let Some(path) = resolve_sound_path(app, &settings, sound_type) {
         play_sound_async(app, path);
     }
@@ -61,6 +72,12 @@ pub fn play_feedback_sound_blocking(app: &AppHandle, sound_type: SoundType) {
     if !settings.audio_feedback {
         return;
     }
+    if matches!(sound_type, SoundType::Saved) {
+        if let Err(e) = play_saved_chime(app) {
+            error!("Failed to play saved chime: {}", e);
+        }
+        return;
+    }
     if let Some(path) = resolve_sound_path(app, &settings, sound_type) {
         play_sound_blocking(app, &path);
     }
@@ -68,6 +85,12 @@ pub fn play_feedback_sound_blocking(app: &AppHandle, sound_type: SoundType) {
 
 pub fn play_test_sound(app: &AppHandle, sound_type: SoundType) {
     let settings = settings::get_settings(app);
+    if matches!(sound_type, SoundType::Saved) {
+        if let Err(e) = play_saved_chime(app) {
+            error!("Failed to play saved chime: {}", e);
+        }
+        return;
+    }
     if let Some(path) = resolve_sound_path(app, &settings, sound_type) {
         play_sound_blocking(app, &path);
     }
@@ -97,6 +120,61 @@ fn play_sound_at_path(app: &AppHandle, path: &Path) -> Result<(), Box<dyn std::e
 
 fn play_audio_file(
     path: &std::path::Path,
+    selected_device: Option<String>,
+    volume: f32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let file = File::open(path)?;
+    play_audio_source(BufReader::new(file), selected_device, volume)
+}
+
+fn play_saved_chime(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    let settings = settings::get_settings(app);
+    let wav_bytes = build_soft_saved_chime_wav()?;
+    play_audio_source(
+        BufReader::new(Cursor::new(wav_bytes)),
+        settings.selected_output_device.clone(),
+        settings.audio_feedback_volume * 0.75,
+    )
+}
+
+fn build_soft_saved_chime_wav() -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let sample_rate = 44_100u32;
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut bytes = Vec::new();
+    {
+        let mut writer = hound::WavWriter::new(Cursor::new(&mut bytes), spec)?;
+        // Gentle two-note ascending chime (G5 -> D6), ~240ms total.
+        let notes = [
+            (783.99f32, 0.0f32, 0.13f32),
+            (1174.66f32, 0.085f32, 0.16f32),
+        ];
+        let total_samples = (0.25f32 * sample_rate as f32) as usize;
+        for i in 0..total_samples {
+            let t = i as f32 / sample_rate as f32;
+            let mut sample = 0.0f32;
+            for &(freq, start, dur) in &notes {
+                if t >= start && t <= start + dur {
+                    let local_t = t - start;
+                    let attack = (local_t / 0.008).min(1.0);
+                    let decay = (-local_t * 22.0).exp();
+                    sample += (2.0 * std::f32::consts::PI * freq * local_t).sin() * attack * decay;
+                }
+            }
+            let clamped = (sample * 0.28).clamp(-1.0, 1.0);
+            writer.write_sample((clamped * i16::MAX as f32) as i16)?;
+        }
+        writer.finalize()?;
+    }
+    Ok(bytes)
+}
+
+fn play_audio_source<R: Read + Seek + Send + Sync + 'static>(
+    source: R,
     selected_device: Option<String>,
     volume: f32,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -130,10 +208,7 @@ fn play_audio_file(
         .open_stream()?;
     let mixer = device_sink.mixer();
 
-    let file = File::open(path)?;
-    let buf_reader = BufReader::new(file);
-
-    let player = rodio::play(mixer, buf_reader)?;
+    let player = rodio::play(mixer, source)?;
     player.set_volume(volume);
     player.sleep_until_end();
 

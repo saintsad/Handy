@@ -788,7 +788,22 @@
         "createPrompt": "创建提示词",
         "cancel": "取消",
         "selectToEdit": "选择上方的提示词以查看和编辑其详细信息。",
-        "createFirst": "点击上方的「创建新提示词」来创建您的第一个后处理提示词。"
+        "createFirst": "点击上方的「创建新提示词」来创建您的第一个后处理提示词。",
+        "voiceTriggersLabel": "Voice Triggers",
+        "voiceTriggersPlaceholder": "inbox, save to inbox",
+        "voiceTriggersHint": "Comma-separated keywords paired with a wake word at the start or end of speech.",
+        "useLlmLabel": "Run LLM Post-Processing",
+        "useLlmHint": "Turn off to pass dictionary-corrected text directly to the output target without calling an LLM.",
+        "outputTargetLabel": "Output Action",
+        "outputTargetPaste": "Paste at Cursor",
+        "outputTargetAppendFile": "Append to File (Inbox)",
+        "outputFilePathLabel": "Target File Path",
+        "outputFilePathPlaceholder": "/path/to/Obsidian/01_Inbox.md",
+        "browseFile": "Browse",
+        "appendTemplateLabel": "Entry Format",
+        "appendTemplatePlaceholder": "- {{YYYY-MM-DD HH:mm}} {{text}}",
+        "appendTemplateHint": "Placeholders: {{YYYY-MM-DD HH:mm}}, {{date}}, {{time}}, {{text}}",
+        "voiceTriggerBadge": "Trigger: {{triggers}}"
       },
       "context": {
         "title": "Adaptive Context",
@@ -810,6 +825,18 @@
         "rewriteSelectedText": {
           "title": "Rewrite Selected Text Instead of Recording",
           "description": "When text is highlighted in the active app, pressing any profile hotkey rewrites the selected text with that profile's prompt and context instead of starting voice recording."
+        }
+      },
+      "voiceTriggers": {
+        "title": "Voice Triggers",
+        "enabled": {
+          "title": "Enable Voice Trigger Routing",
+          "description": "Speak a wake word paired with a processor's trigger at the start or end of normal dictation to run that processor automatically (e.g. \"Jarvis inbox, ...\" or \"..., Jarvis inbox\")."
+        },
+        "wakeWords": {
+          "title": "Wake Words",
+          "description": "Comma-separated wake words paired with a processor's voice triggers to prevent false positives in normal speech.",
+          "placeholder": "자비스, Jarvis"
         }
       }
     },
@@ -1233,7 +1260,9 @@
     "filePostProcessFailedTitle": "已转录，未经后处理",
     "filePostProcessFailed": "后处理未完成，因此按原样保存转录内容。",
     "fileTranscriptionFailedTitle": "文件转录失败",
-    "transcriptionFailedTitle": "转录失败"
+    "transcriptionFailedTitle": "转录失败",
+    "fileAppendFailedTitle": "Failed to Save to File",
+    "fileAppendFailed": "Could not append the transcript to the target file. Check the file path in Post Process settings."
   },
   "notices": {
     "errorOne": "{{n}} 个错误",

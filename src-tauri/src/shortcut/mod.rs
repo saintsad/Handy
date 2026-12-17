@@ -22,10 +22,10 @@ use tauri::{AppHandle, Emitter, Manager};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use crate::settings::APPLE_INTELLIGENCE_DEFAULT_MODEL_ID;
 use crate::settings::{
-    self, get_settings, AutoSubmitKey, ChineseScript, ClipboardHandling, KeyboardImplementation,
-    LLMPrompt, LanguageDetectionMode, OverlayPosition, OverlayStyle, PasteMethod,
-    ShortcutActivation, ShortcutBinding, SoundTheme, Theme, TypingTool, VadBackend,
-    APPLE_INTELLIGENCE_PROVIDER_ID,
+    self, default_append_line_template, get_settings, AutoSubmitKey, ChineseScript,
+    ClipboardHandling, KeyboardImplementation, LLMPrompt, LanguageDetectionMode, OverlayPosition,
+    OverlayStyle, PasteMethod, PostProcessOutputTarget, ShortcutActivation, ShortcutBinding,
+    SoundTheme, Theme, TypingTool, VadBackend, APPLE_INTELLIGENCE_PROVIDER_ID,
 };
 use crate::tray;
 
@@ -1194,6 +1194,42 @@ pub fn change_post_process_rewrite_selected_text_setting(
     Ok(())
 }
 
+fn normalize_phrase_list(items: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in items {
+        let trimmed = raw.trim().to_string();
+        if !trimmed.is_empty()
+            && !out
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(&trimmed))
+        {
+            out.push(trimmed);
+        }
+    }
+    out
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn change_voice_trigger_enabled_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.voice_trigger_enabled = enabled;
+    settings::write_settings(&app, settings);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn change_voice_trigger_wake_words_setting(
+    app: AppHandle,
+    wake_words: Vec<String>,
+) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.voice_trigger_wake_words = normalize_phrase_list(wake_words);
+    settings::write_settings(&app, settings);
+    Ok(())
+}
+
 #[tauri::command]
 #[specta::specta]
 pub fn change_experimental_enabled_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
@@ -1311,20 +1347,33 @@ pub fn set_post_process_provider(app: AppHandle, provider_id: String) -> Result<
 
 #[tauri::command]
 #[specta::specta]
+#[allow(clippy::too_many_arguments)]
 pub fn add_post_process_prompt(
     app: AppHandle,
     name: String,
     prompt: String,
+    voice_triggers: Option<Vec<String>>,
+    use_llm: Option<bool>,
+    output_target: Option<PostProcessOutputTarget>,
+    output_file_path: Option<String>,
+    append_line_template: Option<String>,
 ) -> Result<LLMPrompt, String> {
     let mut settings = settings::get_settings(&app);
 
-    // Generate unique ID using timestamp and random component
+    // Generate unique ID using timestamp
     let id = format!("prompt_{}", chrono::Utc::now().timestamp_millis());
 
     let new_prompt = LLMPrompt {
         id: id.clone(),
         name,
         prompt,
+        voice_triggers: normalize_phrase_list(voice_triggers.unwrap_or_default()),
+        use_llm: use_llm.unwrap_or(true),
+        output_target: output_target.unwrap_or_default(),
+        output_file_path: output_file_path.unwrap_or_default().trim().to_string(),
+        append_line_template: append_line_template
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(default_append_line_template),
     };
 
     settings.post_process_prompts.push(new_prompt.clone());
@@ -1335,11 +1384,17 @@ pub fn add_post_process_prompt(
 
 #[tauri::command]
 #[specta::specta]
+#[allow(clippy::too_many_arguments)]
 pub fn update_post_process_prompt(
     app: AppHandle,
     id: String,
     name: String,
     prompt: String,
+    voice_triggers: Option<Vec<String>>,
+    use_llm: Option<bool>,
+    output_target: Option<PostProcessOutputTarget>,
+    output_file_path: Option<String>,
+    append_line_template: Option<String>,
 ) -> Result<(), String> {
     let mut settings = settings::get_settings(&app);
 
@@ -1350,6 +1405,25 @@ pub fn update_post_process_prompt(
     {
         existing_prompt.name = name;
         existing_prompt.prompt = prompt;
+        if let Some(triggers) = voice_triggers {
+            existing_prompt.voice_triggers = normalize_phrase_list(triggers);
+        }
+        if let Some(llm) = use_llm {
+            existing_prompt.use_llm = llm;
+        }
+        if let Some(target) = output_target {
+            existing_prompt.output_target = target;
+        }
+        if let Some(path) = output_file_path {
+            existing_prompt.output_file_path = path.trim().to_string();
+        }
+        if let Some(template) = append_line_template {
+            existing_prompt.append_line_template = if template.trim().is_empty() {
+                default_append_line_template()
+            } else {
+                template
+            };
+        }
         settings::write_settings(&app, settings);
         Ok(())
     } else {

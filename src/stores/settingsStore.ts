@@ -170,6 +170,10 @@ const settingUpdaters: {
     commands.changePostProcessInjectDigitalSelfSetting(value as boolean),
   post_process_rewrite_selected_text: (value) =>
     commands.changePostProcessRewriteSelectedTextSetting(value as boolean),
+  voice_trigger_enabled: (value) =>
+    commands.changeVoiceTriggerEnabledSetting(value as boolean),
+  voice_trigger_wake_words: (value) =>
+    commands.changeVoiceTriggerWakeWordsSetting(value as string[]),
   post_process_selected_prompt_id: (value) =>
     commands.setPostProcessSelectedPrompt(value as string),
   mute_while_recording: (value) =>

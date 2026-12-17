@@ -13,7 +13,10 @@ use crate::managers::transcription::policy::{live_decode, LiveDecode, ModelTrait
 use crate::managers::transcription::StreamWorkKind;
 use crate::managers::transcription::{Transcription, TranscriptionManager};
 use crate::notices::{self, Notice, NoticeCode, NoticeSource};
-use crate::settings::{get_settings, AppSettings, OverlayStyle, APPLE_INTELLIGENCE_PROVIDER_ID};
+use crate::settings::{
+    get_settings, AppSettings, LLMPrompt, OverlayStyle, PostProcessOutputTarget,
+    APPLE_INTELLIGENCE_PROVIDER_ID,
+};
 use crate::shortcut;
 use crate::tray::{set_tray_state, TrayIconState};
 use crate::utils::{
@@ -476,18 +479,38 @@ async fn post_process_transcription(
     settings: &AppSettings,
     transcription: &str,
 ) -> PostProcessOutcome {
-    post_process_transcription_with_context(settings, transcription, None, None).await
+    let prompt = settings.prompt_for_post_process_binding(None);
+    match prompt {
+        Some(p) => post_process_transcription_with_prompt(settings, transcription, None, p).await,
+        None => PostProcessOutcome::Failed,
+    }
 }
 
-async fn post_process_transcription_with_context(
+fn apply_prompt_date_placeholders(prompt: &str) -> String {
+    if !prompt.contains("${date}") && !prompt.contains("${time}") && !prompt.contains("${datetime}")
+    {
+        return prompt.to_string();
+    }
+    let now = chrono::Local::now();
+    prompt
+        .replace("${datetime}", &now.format("%Y-%m-%d %H:%M").to_string())
+        .replace("${date}", &now.format("%Y-%m-%d").to_string())
+        .replace("${time}", &now.format("%H:%M").to_string())
+}
+
+async fn post_process_transcription_with_prompt(
     settings: &AppSettings,
     transcription: &str,
     extra_context: Option<&str>,
-    binding_id: Option<&str>,
+    prompt_cfg: &LLMPrompt,
 ) -> PostProcessOutcome {
     if is_blank_transcription(transcription) {
         debug!("Post-processing skipped because the transcription is empty");
         return PostProcessOutcome::Skipped;
+    }
+
+    if !prompt_cfg.use_llm {
+        return PostProcessOutcome::Done(transcription.to_string());
     }
 
     let provider = match settings.active_post_process_provider().cloned() {
@@ -512,13 +535,7 @@ async fn post_process_transcription_with_context(
         return PostProcessOutcome::Failed;
     }
 
-    let prompt = match settings.prompt_for_post_process_binding(binding_id) {
-        Some(p) => p.prompt.clone(),
-        None => {
-            debug!("Post-processing skipped because no prompt is configured");
-            return PostProcessOutcome::Failed;
-        }
-    };
+    let prompt = apply_prompt_date_placeholders(&prompt_cfg.prompt);
 
     if prompt.trim().is_empty() {
         debug!("Post-processing skipped because the selected prompt is empty");
@@ -730,44 +747,55 @@ pub(crate) async fn process_transcription_output_for_binding(
     post_process_binding_id: Option<&str>,
 ) -> ProcessedTranscription {
     let settings = get_settings(app);
+    let prompt_cfg = post_process_binding_id
+        .and_then(|binding_id| settings.prompt_for_post_process_binding(Some(binding_id)))
+        .cloned();
+    process_transcription_output_for_prompt(app, transcription, prompt_cfg.as_ref()).await
+}
+
+pub(crate) async fn process_transcription_output_for_prompt(
+    app: &AppHandle,
+    transcription: &str,
+    prompt_cfg: Option<&LLMPrompt>,
+) -> ProcessedTranscription {
+    let settings = get_settings(app);
     let mut final_text = transcription.to_string();
     let mut post_processed_text: Option<String> = None;
     let mut post_process_prompt: Option<String> = None;
     let mut post_process_failed = false;
 
-    if let Some(binding_id) = post_process_binding_id {
-        let extra_context = build_post_process_context(app, &settings, &final_text).await;
-        // A reply that's blank once cleaned is no better than none.
-        let outcome = match tokio::time::timeout(
-            POST_PROCESS_TIMEOUT,
-            post_process_transcription_with_context(
-                &settings,
-                &final_text,
-                extra_context.as_deref(),
-                Some(binding_id),
-            ),
-        )
-        .await
-        {
-            Ok(PostProcessOutcome::Done(text)) => non_blank_post_processed_text(text)
-                .map_or(PostProcessOutcome::Failed, PostProcessOutcome::Done),
-            Ok(outcome) => outcome,
-            Err(_) => {
-                warn!(
-                    "Post-processing timed out after {:?}; pasting the original transcription",
-                    POST_PROCESS_TIMEOUT
-                );
-                PostProcessOutcome::Failed
-            }
-        };
-        match outcome {
-            PostProcessOutcome::Skipped => {}
-            PostProcessOutcome::Failed => post_process_failed = true,
-            PostProcessOutcome::Done(processed_text) => {
-                post_processed_text = Some(processed_text.clone());
-                final_text = processed_text;
-
-                if let Some(prompt) = settings.prompt_for_post_process_binding(Some(binding_id)) {
+    if let Some(prompt) = prompt_cfg {
+        if prompt.use_llm {
+            let extra_context = build_post_process_context(app, &settings, &final_text).await;
+            // A reply that's blank once cleaned is no better than none.
+            let outcome = match tokio::time::timeout(
+                POST_PROCESS_TIMEOUT,
+                post_process_transcription_with_prompt(
+                    &settings,
+                    &final_text,
+                    extra_context.as_deref(),
+                    prompt,
+                ),
+            )
+            .await
+            {
+                Ok(PostProcessOutcome::Done(text)) => non_blank_post_processed_text(text)
+                    .map_or(PostProcessOutcome::Failed, PostProcessOutcome::Done),
+                Ok(outcome) => outcome,
+                Err(_) => {
+                    warn!(
+                        "Post-processing timed out after {:?}; using original transcription",
+                        POST_PROCESS_TIMEOUT
+                    );
+                    PostProcessOutcome::Failed
+                }
+            };
+            match outcome {
+                PostProcessOutcome::Skipped => {}
+                PostProcessOutcome::Failed => post_process_failed = true,
+                PostProcessOutcome::Done(processed_text) => {
+                    post_processed_text = Some(processed_text.clone());
+                    final_text = processed_text;
                     post_process_prompt = Some(prompt.prompt.clone());
                 }
             }
@@ -1123,22 +1151,56 @@ impl ShortcutAction for TranscribeAction {
                                 utils::redact_text(&transcription)
                             );
 
-                            if post_process {
+                            let current_settings = get_settings(&ah);
+                            let (resolved_prompt, working_text, triggered_by_voice) =
+                                if !post_process
+                                    && !capture_only
+                                    && current_settings.voice_trigger_enabled
+                                {
+                                    if let Some(matched) = crate::voice_trigger::parse_voice_trigger(
+                                        &transcription,
+                                        &current_settings.voice_trigger_wake_words,
+                                        &current_settings.post_process_prompts,
+                                    ) {
+                                        debug!(
+                                        "Voice trigger matched: wake='{}', trigger='{}' -> prompt '{}'",
+                                        matched.matched_wake_word,
+                                        matched.matched_trigger,
+                                        matched.prompt.name
+                                    );
+                                        (Some(matched.prompt.clone()), matched.cleaned_text, true)
+                                    } else {
+                                        (None, transcription.clone(), false)
+                                    }
+                                } else if post_process {
+                                    (
+                                        current_settings
+                                            .prompt_for_post_process_binding(Some(
+                                                binding_id.as_str(),
+                                            ))
+                                            .cloned(),
+                                        transcription.clone(),
+                                        false,
+                                    )
+                                } else {
+                                    (None, transcription.clone(), false)
+                                };
+
+                            let effective_post_process = resolved_prompt.is_some();
+                            let runs_llm = resolved_prompt.as_ref().is_some_and(|p| p.use_llm);
+
+                            if runs_llm {
                                 if use_streaming_overlay {
                                     tm.emit_stream_working(StreamWorkKind::Polishing);
                                 } else {
                                     show_processing_overlay(&ah);
                                 }
                             }
-                            let Some(processed) = complete_unless_cancelled(
-                                process_transcription_output_for_binding(
+                            let Some(mut processed) = complete_unless_cancelled(
+                                process_transcription_output_for_prompt(
                                     &ah,
-                                    &transcription,
-                                    if post_process {
-                                        Some(binding_id.as_str())
-                                    } else {
-                                        None
-                                    },
+                                    &working_text,
+                                    resolved_prompt.as_ref(),
                                 ),
                                 || rm.was_cancelled_since(cancel_generation),
                             )
@@ -1150,6 +1212,14 @@ impl ShortcutAction for TranscribeAction {
                                 return;
                             };
 
+                            if triggered_by_voice
+                                && !runs_llm
+                                && processed.post_processed_text.is_none()
+                                && working_text != transcription
+                            {
+                                processed.post_processed_text = Some(working_text.clone());
+                            }
+
                             if rm.was_cancelled_since(cancel_generation) {
                                 debug!("Transcription operation cancelled before paste");
                                 utils::hide_recording_overlay(&ah);
@@ -1157,18 +1227,22 @@ impl ShortcutAction for TranscribeAction {
                                 return;
                             }
 
+                            let is_append_file = resolved_prompt.as_ref().is_some_and(|p| {
+                                p.output_target == PostProcessOutputTarget::AppendFile
+                            });
                             let audio_duration_ms = ((sample_count as f64
                                 / crate::audio_toolkit::constants::WHISPER_SAMPLE_RATE as f64)
                                 * 1000.0)
                                 .round() as i64;
                             let language_code = language.as_ref().and_then(|l| l.language.clone());
-                            let should_capture_digital_self =
-                                capture_only || get_settings(&ah).digital_self_auto_capture;
-                            let raw_for_digital_self = transcription.clone();
+                            let should_capture_digital_self = capture_only
+                                || is_append_file
+                                || current_settings.digital_self_auto_capture;
+                            let raw_for_digital_self = working_text.clone();
 
                             // Safely queue localized AI post-processing diffs for user review
                             // (never auto-activates rules without human approval).
-                            if post_process {
+                            if runs_llm {
                                 if let Some(ref post_text) = processed.post_processed_text {
                                     if post_text != &raw_for_digital_self {
                                         if let Some(dict_state) =
@@ -1236,7 +1310,7 @@ impl ShortcutAction for TranscribeAction {
                                 match hm.save_entry(
                                     file_name,
                                     transcription,
-                                    post_process,
+                                    effective_post_process,
                                     processed.post_processed_text.clone(),
                                     processed.post_process_prompt.clone(),
                                     language,
@@ -1252,9 +1326,9 @@ impl ShortcutAction for TranscribeAction {
                             };
 
                             if should_capture_digital_self {
-                                let mode = if capture_only {
+                                let mode = if capture_only || is_append_file {
                                     VoiceCaptureMode::ThoughtCapture
-                                } else if post_process {
+                                } else if effective_post_process {
                                     VoiceCaptureMode::PostProcess
                                 } else {
                                     VoiceCaptureMode::Dictation
@@ -1360,6 +1434,101 @@ impl ShortcutAction for TranscribeAction {
                                     );
                                 }
                                 return;
+                            }
+
+                            if let Some(ref prompt_cfg) = resolved_prompt {
+                                if prompt_cfg.output_target == PostProcessOutputTarget::AppendFile {
+                                    if processed.final_text.trim().is_empty() {
+                                        finish_without_text(
+                                            &ah,
+                                            input_silent,
+                                            sample_count,
+                                            stop_time,
+                                        );
+                                        return;
+                                    }
+
+                                    let file_path = prompt_cfg.output_file_path.clone();
+                                    let line_template = prompt_cfg.append_line_template.clone();
+                                    let text_to_append = processed.final_text.clone();
+                                    let append_res = tokio::task::spawn_blocking(move || {
+                                        crate::file_output::append_text_to_file(
+                                            &file_path,
+                                            &line_template,
+                                            &text_to_append,
+                                        )
+                                    })
+                                    .await;
+
+                                    match append_res {
+                                        Ok(Ok(written_path)) => {
+                                            debug!(
+                                                "Appended transcription to {}",
+                                                written_path.display()
+                                            );
+                                            notices::clear(&ah, NoticeSource::Dictation);
+                                            if processed.post_process_failed {
+                                                notices::raise(
+                                                    &ah,
+                                                    Notice::new(
+                                                        NoticeCode::PostProcessFailed,
+                                                        NoticeSource::Dictation,
+                                                    ),
+                                                );
+                                            } else {
+                                                utils::hide_recording_overlay(&ah);
+                                            }
+                                            play_feedback_sound(&ah, SoundType::Saved);
+                                            set_tray_state(&ah, TrayIconState::Idle);
+                                            emit_transcription_complete(
+                                                &ah,
+                                                TranscriptionOutcome::Typed,
+                                                sample_count,
+                                                stop_time,
+                                            );
+                                        }
+                                        Ok(Err(err)) => {
+                                            error!(
+                                                "Failed to append transcription to file: {}",
+                                                err
+                                            );
+                                            notices::raise(
+                                                &ah,
+                                                Notice::new(
+                                                    NoticeCode::FileAppendFailed,
+                                                    NoticeSource::Dictation,
+                                                )
+                                                .with_detail(err),
+                                            );
+                                            set_tray_state(&ah, TrayIconState::Idle);
+                                            emit_transcription_complete(
+                                                &ah,
+                                                TranscriptionOutcome::Failed,
+                                                sample_count,
+                                                stop_time,
+                                            );
+                                        }
+                                        Err(err) => {
+                                            error!("File append task panicked: {}", err);
+                                            notices::raise(
+                                                &ah,
+                                                Notice::new(
+                                                    NoticeCode::FileAppendFailed,
+                                                    NoticeSource::Dictation,
+                                                )
+                                                .with_detail(err.to_string()),
+                                            );
+                                            set_tray_state(&ah, TrayIconState::Idle);
+                                            emit_transcription_complete(
+                                                &ah,
+                                                TranscriptionOutcome::Failed,
+                                                sample_count,
+                                                stop_time,
+                                            );
+                                        }
+                                    }
+                                    return;
+                                }
                             }
 
                             // The user's hook only changes what gets pasted;

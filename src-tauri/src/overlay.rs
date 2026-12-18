@@ -57,12 +57,16 @@ const OVERLAY_STREAM_HEIGHT: f64 = 120.0;
 
 const NOTICE_STATE: &str = "notice";
 const LIVE_NOTICE_STATE: &str = "live_notice";
+const SAVED_STATE: &str = "saved";
+const LIVE_SAVED_STATE: &str = "live_saved";
 
 /// How long a notice holds before the overlay fades it.
 const NOTICE_HOLD: Duration = Duration::from_secs(4);
+/// How long a saved confirmation pill holds before fading out.
+const SAVED_HOLD: Duration = Duration::from_millis(1800);
 
 fn is_live_state(state: &str) -> bool {
-    state == "streaming" || state == LIVE_NOTICE_STATE
+    state == "streaming" || state == LIVE_NOTICE_STATE || state == LIVE_SAVED_STATE
 }
 
 /// The notice form that matches the session it replaces, so the window never
@@ -692,6 +696,37 @@ pub fn show_overlay_notice(app_handle: &AppHandle, notice: &Notice) {
         OVERLAY_NOTICE_GENERATION.store(generation, Ordering::SeqCst);
         std::thread::spawn(move || {
             std::thread::sleep(NOTICE_HOLD);
+            if OVERLAY_SHOW_GENERATION.load(Ordering::SeqCst) == generation {
+                hide_recording_overlay(&handle);
+            }
+        });
+    });
+}
+
+/// Shows a brief saved confirmation pill in place of the session's overlay
+/// and fades it after [`SAVED_HOLD`] unless a new session starts.
+pub fn show_overlay_saved(app_handle: &AppHandle, file_name: Option<&str>) {
+    if !OVERLAY_ENABLED.load(Ordering::Relaxed) {
+        hide_recording_overlay(app_handle);
+        return;
+    }
+    OVERLAY_SESSION_SHOWING.store(false, Ordering::SeqCst);
+
+    let state = if OVERLAY_SESSION_LIVE.load(Ordering::SeqCst) {
+        LIVE_SAVED_STATE
+    } else {
+        SAVED_STATE
+    };
+    let handle = app_handle.clone();
+    let label = file_name.map(str::to_string);
+    let _ = app_handle.run_on_main_thread(move || {
+        let _ = handle.emit_to("recording_overlay", "overlay-saved", label);
+        show_overlay_state_on_main(&handle, state);
+
+        let generation = OVERLAY_SHOW_GENERATION.load(Ordering::SeqCst);
+        OVERLAY_NOTICE_GENERATION.store(generation, Ordering::SeqCst);
+        std::thread::spawn(move || {
+            std::thread::sleep(SAVED_HOLD);
             if OVERLAY_SHOW_GENERATION.load(Ordering::SeqCst) == generation {
                 hide_recording_overlay(&handle);
             }

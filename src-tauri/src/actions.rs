@@ -118,6 +118,26 @@ static RECORDING_SESSION: AtomicU64 = AtomicU64::new(0);
 
 static REWRITE_IN_FLIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+static PENDING_SELECTION_CAPTURE: Lazy<
+    std::sync::Mutex<Option<(u64, tokio::sync::oneshot::Receiver<Option<String>>)>>,
+> = Lazy::new(|| std::sync::Mutex::new(None));
+
+fn take_selection_capture_for_session(
+    session: u64,
+) -> Option<tokio::sync::oneshot::Receiver<Option<String>>> {
+    let mut guard = PENDING_SELECTION_CAPTURE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    match guard.as_ref() {
+        Some((s, _)) if *s == session => guard.take().map(|(_, rx)| rx),
+        _ => None,
+    }
+}
+
+fn clear_selection_capture_for_session(session: u64) {
+    let _ = take_selection_capture_for_session(session);
+}
+
 struct RewriteGuard;
 impl Drop for RewriteGuard {
     fn drop(&mut self) {
@@ -873,7 +893,20 @@ impl ShortcutAction for TranscribeAction {
         }
 
         let binding_id = binding_id.to_string();
-        RECORDING_SESSION.fetch_add(1, Ordering::SeqCst);
+        let session = RECORDING_SESSION.fetch_add(1, Ordering::SeqCst) + 1;
+        if !self.post_process && !self.capture_only && initial_settings.voice_trigger_enabled {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            *PENDING_SELECTION_CAPTURE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some((session, rx));
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::selection::get_selected_text());
+            });
+        } else {
+            *PENDING_SELECTION_CAPTURE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = None;
+        }
         let tray_started = Instant::now();
         set_tray_state(app, TrayIconState::Recording);
         let tray_elapsed = tray_started.elapsed();
@@ -997,6 +1030,7 @@ impl ShortcutAction for TranscribeAction {
         } else {
             // Starting failed (for example due to blocked microphone permissions).
             // Revert UI state so we don't stay stuck in the recording overlay.
+            clear_selection_capture_for_session(session);
             tm.cancel_stream();
             set_tray_state(app, TrayIconState::Idle);
             if let Some(err) = recording_error {
@@ -1058,6 +1092,11 @@ impl ShortcutAction for TranscribeAction {
         let post_process = self.post_process;
         let capture_only = self.capture_only;
         let cancel_generation = rm.cancel_generation();
+        let selection_rx = if !post_process && !capture_only {
+            take_selection_capture_for_session(RECORDING_SESSION.load(Ordering::SeqCst))
+        } else {
+            None
+        };
 
         tauri::async_runtime::spawn(async move {
             let _guard = FinishGuard(ah.clone(), Arc::clone(&tm));
@@ -1152,39 +1191,80 @@ impl ShortcutAction for TranscribeAction {
                             );
 
                             let current_settings = get_settings(&ah);
-                            let (resolved_prompt, working_text, triggered_by_voice) =
-                                if !post_process
-                                    && !capture_only
-                                    && current_settings.voice_trigger_enabled
-                                {
-                                    if let Some(matched) = crate::voice_trigger::parse_voice_trigger(
+                            let selected_text = if let Some(rx) = selection_rx {
+                                tokio::time::timeout(Duration::from_millis(200), rx)
+                                    .await
+                                    .ok()
+                                    .and_then(|res| res.ok())
+                                    .flatten()
+                            } else {
+                                None
+                            };
+
+                            let (
+                                resolved_prompt,
+                                working_text,
+                                triggered_by_voice,
+                                used_selected_text,
+                            ) = if !post_process
+                                && !capture_only
+                                && current_settings.voice_trigger_enabled
+                            {
+                                if let Some(matched) =
+                                    crate::voice_trigger::parse_voice_trigger_with_options(
                                         &transcription,
                                         &current_settings.voice_trigger_wake_words,
                                         &current_settings.post_process_prompts,
-                                    ) {
-                                        debug!(
-                                        "Voice trigger matched: wake='{}', trigger='{}' -> prompt '{}'",
-                                        matched.matched_wake_word,
-                                        matched.matched_trigger,
-                                        matched.prompt.name
-                                    );
-                                        (Some(matched.prompt.clone()), matched.cleaned_text, true)
-                                    } else {
-                                        (None, transcription.clone(), false)
-                                    }
-                                } else if post_process {
-                                    (
-                                        current_settings
-                                            .prompt_for_post_process_binding(Some(
-                                                binding_id.as_str(),
-                                            ))
-                                            .cloned(),
-                                        transcription.clone(),
-                                        false,
+                                        selected_text.is_some(),
                                     )
+                                {
+                                    if !matched.cleaned_text.trim().is_empty() {
+                                        debug!(
+                                            "Voice trigger matched with body: wake='{}', trigger='{}' -> prompt '{}'",
+                                            matched.matched_wake_word,
+                                            matched.matched_trigger,
+                                            matched.prompt.name
+                                        );
+                                        (
+                                            Some(matched.prompt.clone()),
+                                            matched.cleaned_text,
+                                            true,
+                                            false,
+                                        )
+                                    } else if let Some(sel) = selected_text {
+                                        let corrected_sel = if let Some(dict) =
+                                            ah.try_state::<Arc<DictionaryManager>>()
+                                        {
+                                            dict.apply_corrections(&sel)
+                                        } else {
+                                            sel
+                                        };
+                                        debug!(
+                                            "Voice trigger command-only matched with selection ({} chars): wake='{}', trigger='{}' -> prompt '{}'",
+                                            corrected_sel.chars().count(),
+                                            matched.matched_wake_word,
+                                            matched.matched_trigger,
+                                            matched.prompt.name
+                                        );
+                                        (Some(matched.prompt.clone()), corrected_sel, true, true)
+                                    } else {
+                                        (None, transcription.clone(), false, false)
+                                    }
                                 } else {
-                                    (None, transcription.clone(), false)
-                                };
+                                    (None, transcription.clone(), false, false)
+                                }
+                            } else if post_process {
+                                (
+                                    current_settings
+                                        .prompt_for_post_process_binding(Some(binding_id.as_str()))
+                                        .cloned(),
+                                    transcription.clone(),
+                                    false,
+                                    false,
+                                )
+                            } else {
+                                (None, transcription.clone(), false, false)
+                            };
 
                             let effective_post_process = resolved_prompt.is_some();
                             let runs_llm = resolved_prompt.as_ref().is_some_and(|p| p.use_llm);
@@ -1466,6 +1546,10 @@ impl ShortcutAction for TranscribeAction {
                                                 "Appended transcription to {}",
                                                 written_path.display()
                                             );
+                                            let file_label = written_path
+                                                .file_name()
+                                                .and_then(|n| n.to_str())
+                                                .map(str::to_string);
                                             notices::clear(&ah, NoticeSource::Dictation);
                                             if processed.post_process_failed {
                                                 notices::raise(
@@ -1476,7 +1560,10 @@ impl ShortcutAction for TranscribeAction {
                                                     ),
                                                 );
                                             } else {
-                                                utils::hide_recording_overlay(&ah);
+                                                crate::overlay::show_overlay_saved(
+                                                    &ah,
+                                                    file_label.as_deref(),
+                                                );
                                             }
                                             play_feedback_sound(&ah, SoundType::Saved);
                                             set_tray_state(&ah, TrayIconState::Idle);
@@ -1533,16 +1620,21 @@ impl ShortcutAction for TranscribeAction {
 
                             // The user's hook only changes what gets pasted;
                             // history above keeps the text as produced.
-                            let Some(final_text) = complete_unless_cancelled(
-                                crate::transcription_hook::apply(&ah, processed.final_text),
-                                || rm.was_cancelled_since(cancel_generation),
-                            )
-                            .await
-                            else {
-                                debug!("Transcription operation cancelled during hook");
-                                utils::hide_recording_overlay(&ah);
-                                set_tray_state(&ah, TrayIconState::Idle);
-                                return;
+                            let final_text = if used_selected_text {
+                                processed.final_text
+                            } else {
+                                let Some(hooked) = complete_unless_cancelled(
+                                    crate::transcription_hook::apply(&ah, processed.final_text),
+                                    || rm.was_cancelled_since(cancel_generation),
+                                )
+                                .await
+                                else {
+                                    debug!("Transcription operation cancelled during hook");
+                                    utils::hide_recording_overlay(&ah);
+                                    set_tray_state(&ah, TrayIconState::Idle);
+                                    return;
+                                };
+                                hooked
                             };
 
                             if final_text.is_empty() {
@@ -1573,46 +1665,53 @@ impl ShortcutAction for TranscribeAction {
                                         // UI while this paste ran.
                                         let owns_ui =
                                             || RECORDING_SESSION.load(Ordering::SeqCst) == session;
-                                        let (outcome, notice) =
-                                            match utils::paste(final_text, ah_clone.clone()) {
-                                                Ok(utils::PasteOutcome::Pasted) => {
-                                                    debug!(
-                                                        "Text pasted successfully in {:?}",
-                                                        paste_time.elapsed()
+                                        let paste_result = if used_selected_text {
+                                            crate::clipboard::paste_rewrite(
+                                                final_text,
+                                                ah_clone.clone(),
+                                            )
+                                        } else {
+                                            utils::paste(final_text, ah_clone.clone())
+                                        };
+                                        let (outcome, notice) = match paste_result {
+                                            Ok(utils::PasteOutcome::Pasted) => {
+                                                debug!(
+                                                    "Text pasted successfully in {:?}",
+                                                    paste_time.elapsed()
+                                                );
+                                                // Leave a newer session's notice alone.
+                                                if owns_ui() {
+                                                    notices::clear(
+                                                        &ah_clone,
+                                                        NoticeSource::Dictation,
                                                     );
-                                                    // Leave a newer session's notice alone.
-                                                    if owns_ui() {
-                                                        notices::clear(
-                                                            &ah_clone,
-                                                            NoticeSource::Dictation,
-                                                        );
-                                                    }
-                                                    let notice = post_process_failed.then(|| {
-                                                        Notice::new(
-                                                            NoticeCode::PostProcessFailed,
-                                                            NoticeSource::Dictation,
-                                                        )
-                                                    });
-                                                    (TranscriptionOutcome::Typed, notice)
                                                 }
-                                                Ok(utils::PasteOutcome::Blocked) => (
+                                                let notice = post_process_failed.then(|| {
+                                                    Notice::new(
+                                                        NoticeCode::PostProcessFailed,
+                                                        NoticeSource::Dictation,
+                                                    )
+                                                });
+                                                (TranscriptionOutcome::Typed, notice)
+                                            }
+                                            Ok(utils::PasteOutcome::Blocked) => (
+                                                TranscriptionOutcome::Failed,
+                                                Some(Notice::new(
+                                                    NoticeCode::PasteBlockedElevated,
+                                                    NoticeSource::Dictation,
+                                                )),
+                                            ),
+                                            Err(e) => {
+                                                error!("Failed to paste transcription: {}", e);
+                                                (
                                                     TranscriptionOutcome::Failed,
                                                     Some(Notice::new(
-                                                        NoticeCode::PasteBlockedElevated,
+                                                        NoticeCode::PasteFailed,
                                                         NoticeSource::Dictation,
                                                     )),
-                                                ),
-                                                Err(e) => {
-                                                    error!("Failed to paste transcription: {}", e);
-                                                    (
-                                                        TranscriptionOutcome::Failed,
-                                                        Some(Notice::new(
-                                                            NoticeCode::PasteFailed,
-                                                            NoticeSource::Dictation,
-                                                        )),
-                                                    )
-                                                }
-                                            };
+                                                )
+                                            }
+                                        };
                                         match (owns_ui(), notice) {
                                             (true, Some(notice)) => {
                                                 notices::raise(&ah_clone, notice)

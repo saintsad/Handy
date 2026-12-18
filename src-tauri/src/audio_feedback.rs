@@ -50,16 +50,19 @@ fn get_sound_base_dir(settings: &AppSettings) -> tauri::path::BaseDirectory {
 
 pub fn play_feedback_sound(app: &AppHandle, sound_type: SoundType) {
     let settings = settings::get_settings(app);
-    if !settings.audio_feedback {
-        return;
-    }
     if matches!(sound_type, SoundType::Saved) {
+        if settings.audio_feedback_volume <= 0.0 {
+            return;
+        }
         let app_handle = app.clone();
         thread::spawn(move || {
             if let Err(e) = play_saved_chime(&app_handle) {
                 error!("Failed to play saved chime: {}", e);
             }
         });
+        return;
+    }
+    if !settings.audio_feedback {
         return;
     }
     if let Some(path) = resolve_sound_path(app, &settings, sound_type) {
@@ -133,7 +136,7 @@ fn play_saved_chime(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     play_audio_source(
         BufReader::new(Cursor::new(wav_bytes)),
         settings.selected_output_device.clone(),
-        settings.audio_feedback_volume * 0.75,
+        settings.audio_feedback_volume.clamp(0.0, 1.0),
     )
 }
 
@@ -148,12 +151,9 @@ fn build_soft_saved_chime_wav() -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let mut bytes = Vec::new();
     {
         let mut writer = hound::WavWriter::new(Cursor::new(&mut bytes), spec)?;
-        // Gentle two-note ascending chime (G5 -> D6), ~240ms total.
-        let notes = [
-            (783.99f32, 0.0f32, 0.13f32),
-            (1174.66f32, 0.085f32, 0.16f32),
-        ];
-        let total_samples = (0.25f32 * sample_rate as f32) as usize;
+        // Gentle two-note ascending chime (G5 -> D6), ~280ms total.
+        let notes = [(783.99f32, 0.0f32, 0.14f32), (1174.66f32, 0.09f32, 0.19f32)];
+        let total_samples = (0.29f32 * sample_rate as f32) as usize;
         for i in 0..total_samples {
             let t = i as f32 / sample_rate as f32;
             let mut sample = 0.0f32;
@@ -161,11 +161,11 @@ fn build_soft_saved_chime_wav() -> Result<Vec<u8>, Box<dyn std::error::Error>> {
                 if t >= start && t <= start + dur {
                     let local_t = t - start;
                     let attack = (local_t / 0.008).min(1.0);
-                    let decay = (-local_t * 22.0).exp();
+                    let decay = (-local_t * 18.0).exp();
                     sample += (2.0 * std::f32::consts::PI * freq * local_t).sin() * attack * decay;
                 }
             }
-            let clamped = (sample * 0.28).clamp(-1.0, 1.0);
+            let clamped = (sample * 0.55).clamp(-1.0, 1.0);
             writer.write_sample((clamped * i16::MAX as f32) as i16)?;
         }
         writer.finalize()?;

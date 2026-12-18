@@ -251,6 +251,17 @@ pub fn parse_voice_trigger<'a>(
     wake_words: &[String],
     prompts: &'a [LLMPrompt],
 ) -> Option<VoiceTriggerMatch<'a>> {
+    parse_voice_trigger_with_options(text, wake_words, prompts, false)
+}
+
+/// Like [`parse_voice_trigger`], optionally allowing command-only utterances
+/// with an empty body (used when selected text supplies the target input).
+pub fn parse_voice_trigger_with_options<'a>(
+    text: &str,
+    wake_words: &[String],
+    prompts: &'a [LLMPrompt],
+    allow_empty_body: bool,
+) -> Option<VoiceTriggerMatch<'a>> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return None;
@@ -291,7 +302,7 @@ pub fn parse_voice_trigger<'a>(
                     let cleaned = trimmed[body_start..]
                         .trim_start_matches(is_boundary_trim_char)
                         .trim();
-                    if has_meaningful_body(cleaned) {
+                    if allow_empty_body || has_meaningful_body(cleaned) {
                         return Some(VoiceTriggerMatch {
                             prompt: cand.prompt,
                             matched_wake_word: (*wake).to_string(),
@@ -324,7 +335,7 @@ pub fn parse_voice_trigger<'a>(
                     let cleaned = tail_slice[..wake_start]
                         .trim_end_matches(is_boundary_trim_char)
                         .trim();
-                    if has_meaningful_body(cleaned) {
+                    if allow_empty_body || has_meaningful_body(cleaned) {
                         return Some(VoiceTriggerMatch {
                             prompt: cand.prompt,
                             matched_wake_word: (*wake).to_string(),
@@ -350,7 +361,7 @@ pub fn parse_voice_trigger<'a>(
                     let cleaned = tail_slice[..trig_start]
                         .trim_end_matches(is_boundary_trim_char)
                         .trim();
-                    if has_meaningful_body(cleaned) {
+                    if allow_empty_body || has_meaningful_body(cleaned) {
                         return Some(VoiceTriggerMatch {
                             prompt: cand.prompt,
                             matched_wake_word: (*wake).to_string(),
@@ -494,5 +505,34 @@ mod tests {
         let prompts = vec![make_prompt("inbox", &["인박스"])];
         assert!(parse_voice_trigger("자비스, 인박스.", &wake_words(), &prompts).is_none());
         assert!(parse_voice_trigger("인박스 자비스", &wake_words(), &prompts).is_none());
+    }
+
+    #[test]
+    fn allows_empty_body_for_selected_text_commands() {
+        let prompts = vec![
+            make_prompt("inbox", &["인박스", "인박스로 저장"]),
+            make_prompt("en", &["영어로"]),
+        ];
+
+        let m1 = parse_voice_trigger_with_options(
+            "자비스, 인박스로 저장!",
+            &wake_words(),
+            &prompts,
+            true,
+        )
+        .expect("should match wake+trigger command-only");
+        assert_eq!(m1.prompt.id, "inbox");
+        assert_eq!(m1.cleaned_text, "");
+
+        let m2 = parse_voice_trigger_with_options("영어로 자비스.", &wake_words(), &prompts, true)
+            .expect("should match trigger+wake command-only");
+        assert_eq!(m2.prompt.id, "en");
+        assert_eq!(m2.cleaned_text, "");
+
+        // Still requires a registered trigger even when empty body is allowed.
+        assert!(
+            parse_voice_trigger_with_options("자비스, 안녕", &wake_words(), &prompts, true)
+                .is_none()
+        );
     }
 }

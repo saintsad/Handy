@@ -22,10 +22,15 @@ type OverlayState =
   | "transcribing"
   | "processing"
   | "notice"
-  | "live_notice";
+  | "live_notice"
+  | "saved"
+  | "live_saved";
 
 const isNoticeState = (state: OverlayState) =>
   state === "notice" || state === "live_notice";
+
+const isSavedState = (state: OverlayState) =>
+  state === "saved" || state === "live_saved";
 
 // Number of reactive bars in the waveform (the simple, smoothed style shared by
 // every overlay form). Mic levels arrive as 16 FFT buckets; we take the first N.
@@ -80,6 +85,7 @@ const RecordingOverlay: React.FC = () => {
   // while overflowing, so the resting first line stays crisp flush under the pill.
   const [overflowing, setOverflowing] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [savedFileName, setSavedFileName] = useState<string | null>(null);
   const [noticeWidth, setNoticeWidth] = useState<number>();
   const noticeProbeRef = useRef<HTMLSpanElement>(null);
   const fadeTimerRef = useRef<ReturnType<typeof setTimeout>>();
@@ -96,13 +102,24 @@ const RecordingOverlay: React.FC = () => {
     const setupEventListeners = async () => {
       const unlistenNotice = await listen<Notice>("overlay-notice", (event) => {
         clearTimeout(fadeTimerRef.current);
+        setSavedFileName(null);
         setNotice(event.payload);
       });
+
+      const unlistenSaved = await listen<string | null>(
+        "overlay-saved",
+        (event) => {
+          clearTimeout(fadeTimerRef.current);
+          setNotice(null);
+          setSavedFileName(event.payload ?? null);
+        },
+      );
 
       const unlistenShow = await listen("show-overlay", async (event) => {
         const overlayState = event.payload as OverlayState;
         clearTimeout(fadeTimerRef.current);
         if (!isNoticeState(overlayState)) setNotice(null);
+        if (!isSavedState(overlayState)) setSavedFileName(null);
         // Reset synchronously before settings I/O. A fast microphone can emit
         // recording-ready while the awaits below are in flight; resetting after
         // them would overwrite that event and leave the overlay stuck arming.
@@ -145,6 +162,7 @@ const RecordingOverlay: React.FC = () => {
         clearTimeout(fadeTimerRef.current);
         fadeTimerRef.current = setTimeout(() => {
           setNotice(null);
+          setSavedFileName(null);
           setStreamText({ committed: "", tentative: "" });
         }, OVERLAY_FADE_MS);
       });
@@ -205,6 +223,7 @@ const RecordingOverlay: React.FC = () => {
 
       return () => {
         unlistenNotice();
+        unlistenSaved();
         unlistenShow();
         unlistenHide();
         unlistenReady();
@@ -250,20 +269,25 @@ const RecordingOverlay: React.FC = () => {
   }, [session]);
 
   const shownNotice = notice && isNoticeState(state) ? notice : null;
-  const noticeTitle = shownNotice
+  const shownSaved = isSavedState(state);
+  const bannerLabel = shownNotice
     ? t(noticeDisplay(shownNotice.code).title)
-    : "";
+    : shownSaved
+      ? savedFileName
+        ? t("overlay.savedToFile", { file: savedFileName })
+        : t("overlay.saved")
+      : "";
 
-  // CSS can't animate to an intrinsic width, so a notice pill gets a measured one.
+  // CSS can't animate to an intrinsic width, so a notice/saved pill gets a measured one.
   useLayoutEffect(() => {
     const probe = noticeProbeRef.current;
     if (!probe) return;
     setNoticeWidth(
       Math.ceil(probe.getBoundingClientRect().width) + NOTICE_PILL_CHROME,
     );
-  }, [noticeTitle, isVisible]);
+  }, [bannerLabel, isVisible]);
 
-  if (!isVisible && !shownNotice) return null;
+  if (!isVisible && !shownNotice && !shownSaved) return null;
 
   // Re-pin when the user is within ~a line of the bottom; unpin otherwise.
   const handleStreamScroll = () => {
@@ -337,28 +361,52 @@ const RecordingOverlay: React.FC = () => {
     </div>
   );
 
-  const noticeRow = (
+  const savedGlyph = (
+    <svg
+      className="nglyph"
+      viewBox="0 0 16 16"
+      fill="none"
+      aria-hidden="true"
+    >
+      <circle cx="8" cy="8" r="6.5" stroke="currentColor" strokeWidth="1.4" />
+      <path
+        d="M5.2 8.2 L7.1 10.1 L10.9 6.1"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+
+  const bannerRow = (
     <div className="sbase snotice">
-      <NoticeBadgeIcon className="nglyph" />
-      <span className="nlabel">{noticeTitle}</span>
+      {shownSaved ? savedGlyph : <NoticeBadgeIcon className="nglyph" />}
+      <span className="nlabel">{bannerLabel}</span>
     </div>
   );
-  const noticeProbe = shownNotice && (
+  const bannerProbe = (shownNotice || shownSaved) && (
     <span ref={noticeProbeRef} className="nlabel nprobe" aria-hidden="true">
-      {noticeTitle}
+      {bannerLabel}
     </span>
   );
-  const noticeClass = shownNotice ? `cnotice level-${shownNotice.level}` : "";
-  const dismissNotice = shownNotice
-    ? () => commands.dismissOverlayNotice()
-    : undefined;
+  const bannerClass = shownNotice
+    ? `cnotice level-${shownNotice.level}`
+    : shownSaved
+      ? "cnotice level-saved"
+      : "";
+  const dismissBanner =
+    shownNotice || shownSaved
+      ? () => commands.dismissOverlayNotice()
+      : undefined;
 
   // ---- Live overlay: a pill that sculpts open into a panel ----
   const liveNotice = state === "live_notice" ? shownNotice : null;
-  if (state === "streaming" || liveNotice) {
+  const liveSaved = state === "live_saved";
+  if (state === "streaming" || liveNotice || liveSaved) {
     const hasText =
       streamText.committed.length > 0 || streamText.tentative.length > 0;
-    const working = !liveNotice && phase === "working";
+    const working = !liveNotice && !liveSaved && phase === "working";
     // A notice keeps the transcript; with none, the panel explains the notice.
     const noticeText =
       liveNotice && !hasText
@@ -366,26 +414,33 @@ const RecordingOverlay: React.FC = () => {
         : null;
     // While listening, a slow model load opens the panel with a notice where the
     // text would be, so speech that isn't transcribing yet doesn't look ignored.
-    const loadingNotice = !liveNotice && modelLoadSlow && !working && !hasText;
+    const loadingNotice =
+      !liveNotice && !liveSaved && modelLoadSlow && !working && !hasText;
     // Keep the panel open whenever there's text — even while finalizing — so the
     // transcript stays put under a working spinner instead of collapsing and
     // squishing the text mid-stream. Only fall back to the small working pill
     // when there was no text to preserve.
     const open = liveNotice
       ? hasText || !!noticeText
-      : hasText || loadingNotice || (loadNoticeShown && !working);
+      : liveSaved
+        ? hasText
+        : hasText || loadingNotice || (loadNoticeShown && !working);
     const collapsed = working && !hasText;
 
     return (
       <div dir={direction} className={`ov-stage ${position}`}>
-        {noticeProbe}
+        {bannerProbe}
         <div
           key={session}
           className={`scard ${open ? "open" : ""} ${collapsed ? "working" : ""} ${
             isVisible ? "" : "leaving"
-          } ${noticeClass}`}
-          style={liveNotice && !open ? { width: noticeWidth } : undefined}
-          onClick={dismissNotice}
+          } ${bannerClass}`}
+          style={
+            (liveNotice || liveSaved) && !open
+              ? { width: noticeWidth }
+              : undefined
+          }
+          onClick={dismissBanner}
         >
           <div className="stext">
             <div className="stext-clip">
@@ -407,15 +462,15 @@ const RecordingOverlay: React.FC = () => {
                   <span className="tentative">{streamText.tentative}</span>
                   {/* Drop the blinking caret once finalizing — it's no longer
                       capturing, and a static spinner conveys the work. */}
-                  {!working && !loadingNotice && !liveNotice && (
+                  {!working && !loadingNotice && !liveNotice && !liveSaved && (
                     <span className="scaret" />
                   )}
                 </p>
               </div>
             </div>
           </div>
-          {liveNotice
-            ? noticeRow
+          {liveNotice || liveSaved
+            ? bannerRow
             : working
               ? workingRow(
                   workKind === "polishing"
@@ -441,14 +496,14 @@ const RecordingOverlay: React.FC = () => {
       dir={direction}
       className={`ov-stage ${position} ov-fade ${isVisible ? "show" : ""}`}
     >
-      {noticeProbe}
+      {bannerProbe}
       <div
-        className={`scard compact ${working && isVisible ? "cworking" : ""} ${noticeClass}`}
-        style={shownNotice ? { width: noticeWidth } : undefined}
-        onClick={dismissNotice}
+        className={`scard compact ${working && isVisible ? "cworking" : ""} ${bannerClass}`}
+        style={shownNotice || shownSaved ? { width: noticeWidth } : undefined}
+        onClick={dismissBanner}
       >
-        {shownNotice
-          ? noticeRow
+        {shownNotice || shownSaved
+          ? bannerRow
           : working
             ? workingRow(workLabel, true)
             : listeningRow(false, true)}

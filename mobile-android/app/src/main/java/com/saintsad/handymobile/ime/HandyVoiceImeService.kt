@@ -20,6 +20,7 @@ import com.saintsad.handymobile.R
 import com.saintsad.handymobile.data.CorrectionDictionary
 import com.saintsad.handymobile.data.LocalVoiceDb
 import com.saintsad.handymobile.data.PrefsStore
+import com.saintsad.handymobile.data.VoiceTriggerParser
 import com.saintsad.handymobile.network.DigitalSelfApiClient
 import com.saintsad.handymobile.speech.JarvisTtsHelper
 import com.saintsad.handymobile.speech.SpeechCaptureHelper
@@ -175,6 +176,7 @@ class HandyVoiceImeService : InputMethodService() {
         }
         serviceScope.launch {
             runCatching { SyncCoordinator.syncDictionary(applicationContext, force = false) }
+            runCatching { SyncCoordinator.syncVoiceTriggers(applicationContext, force = false) }
         }
     }
 
@@ -306,14 +308,135 @@ class HandyVoiceImeService : InputMethodService() {
         }
 
         val correctedText = CorrectionDictionary.applyFromPrefs(prefs, text)
-        currentInputConnection?.commitText("$correctedText ", 1)
 
         if (isPassword) {
+            currentInputConnection?.commitText("$correctedText ", 1)
             txtStatus?.text = "입력 완료 (보안 필드로 기록 제외됨)"
             return
         }
 
         val activePkg = info?.packageName
+        val selectedText = runCatching {
+            currentInputConnection?.getSelectedText(0)?.toString()
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+
+        val triggerMatch = VoiceTriggerParser.parseFromPrefs(
+            prefs,
+            correctedText,
+            allowEmptyBody = selectedText != null
+        )
+
+        if (triggerMatch != null) {
+            val usedSelection = triggerMatch.cleanedText.isBlank() && selectedText != null
+            val targetText = if (usedSelection) {
+                CorrectionDictionary.applyFromPrefs(prefs, selectedText!!)
+            } else {
+                triggerMatch.cleanedText
+            }
+            val rule = triggerMatch.rule
+
+            if (rule.outputTarget == "append_file") {
+                txtStatus?.text = "인박스에 저장 중..."
+                serviceScope.launch {
+                    val finalText = if (rule.useLlm) {
+                        runCatching {
+                            DigitalSelfApiClient.postProcessText(
+                                serverUrl = prefs.serverUrl,
+                                token = prefs.apiToken,
+                                text = targetText,
+                                ruleId = rule.id,
+                                prompt = rule.prompt,
+                                activeApp = activePkg
+                            ).processedText
+                        }.getOrDefault(targetText)
+                    } else {
+                        targetText
+                    }
+
+                    db.insertInboxPending(
+                        deviceId = prefs.deviceId,
+                        rawText = correctedText,
+                        cleanedText = finalText,
+                        activeApp = activePkg,
+                        audioDurationMs = durationMs,
+                        lineTemplate = rule.appendLineTemplate
+                    )
+                    refreshQueueLabel()
+
+                    val syncedNow = if (prefs.autoSyncAfterCapture) {
+                        runCatching { SyncCoordinator.syncPendingLogs(applicationContext) }
+                            .onSuccess { refreshQueueLabel() }
+                            .isSuccess
+                    } else {
+                        false
+                    }
+
+                    btnSpeak?.performHapticFeedback(
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            HapticFeedbackConstants.CONFIRM
+                        } else {
+                            HapticFeedbackConstants.KEYBOARD_TAP
+                        }
+                    )
+                    txtStatus?.text = if (syncedNow) {
+                        "✓ 인박스에 저장됨: $finalText"
+                    } else {
+                        "⏳ 오프라인 인박스 대기열에 저장됨: $finalText"
+                    }
+                }
+                return
+            }
+
+            txtStatus?.text = "후처리 중 (${rule.name})..."
+            serviceScope.launch {
+                var llmFailed = false
+                val finalText = if (rule.useLlm) {
+                    runCatching {
+                        DigitalSelfApiClient.postProcessText(
+                            serverUrl = prefs.serverUrl,
+                            token = prefs.apiToken,
+                            text = targetText,
+                            ruleId = rule.id,
+                            prompt = rule.prompt,
+                            activeApp = activePkg
+                        ).processedText
+                    }.getOrElse {
+                        llmFailed = true
+                        targetText
+                    }
+                } else {
+                    targetText
+                }
+
+                currentInputConnection?.commitText(
+                    if (usedSelection) finalText else "$finalText ",
+                    1
+                )
+                db.insertLog(
+                    deviceId = prefs.deviceId,
+                    mode = "post_process",
+                    rawText = targetText,
+                    activeApp = activePkg,
+                    audioDurationMs = durationMs,
+                    editedText = if (finalText != targetText) finalText else null
+                )
+                refreshQueueLabel()
+                txtStatus?.text = when {
+                    llmFailed -> "후처리 실패(원문 입력): $finalText"
+                    usedSelection -> "✓ 선택 영역 변환 (${rule.name})"
+                    else -> "✓ 후처리 입력 (${rule.name}): $finalText"
+                }
+
+                if (prefs.autoSyncAfterCapture) {
+                    runCatching { SyncCoordinator.syncPendingLogs(applicationContext) }
+                        .onSuccess { refreshQueueLabel() }
+                }
+            }
+            return
+        }
+
+        currentInputConnection?.commitText("$correctedText ", 1)
+
         db.insertLog(
             deviceId = prefs.deviceId,
             mode = "dictation",

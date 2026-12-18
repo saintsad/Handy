@@ -49,6 +49,14 @@ class PrefsStore(context: Context) {
         get() = prefs.getLong(KEY_DICTIONARY_SYNCED_AT, 0L)
         set(value) = prefs.edit().putLong(KEY_DICTIONARY_SYNCED_AT, value).apply()
 
+    var cachedVoiceTriggerConfigJson: String
+        get() = prefs.getString(KEY_CACHED_VOICE_TRIGGERS, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_CACHED_VOICE_TRIGGERS, value).apply()
+
+    var voiceTriggersSyncedAtMs: Long
+        get() = prefs.getLong(KEY_VOICE_TRIGGERS_SYNCED_AT, 0L)
+        set(value) = prefs.edit().putLong(KEY_VOICE_TRIGGERS_SYNCED_AT, value).apply()
+
     private fun defaultDeviceId(): String {
         val model = (Build.MODEL ?: "android").lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
         return "android-${model.ifEmpty { "device" }}"
@@ -66,5 +74,7 @@ class PrefsStore(context: Context) {
         private const val KEY_CACHED_PERSONA = "cached_persona"
         private const val KEY_CACHED_DICTIONARY = "cached_dictionary_json"
         private const val KEY_DICTIONARY_SYNCED_AT = "dictionary_synced_at_ms"
+        private const val KEY_CACHED_VOICE_TRIGGERS = "cached_voice_triggers_json"
+        private const val KEY_VOICE_TRIGGERS_SYNCED_AT = "voice_triggers_synced_at_ms"
     }
 }

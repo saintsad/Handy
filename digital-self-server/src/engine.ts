@@ -1,7 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { DigitalSelfStore } from "./db";
+import {
+  appendToObsidianInbox,
+  DEFAULT_APPEND_TEMPLATE,
+  formatTimeParts,
+} from "./inbox";
 import { LlmGateway, type LlmChatMessage } from "./llm";
 import { applyPersonaPatch, formatPersonaForPatchPrompt } from "./personaPatch";
 import type {
@@ -14,9 +19,14 @@ import type {
   CandidateConfidence,
   ChatResult,
   DigitalSelfSnapshot,
+  InboxCaptureInput,
+  InboxCaptureResult,
   JarvisMode,
   MatchMode,
   MemoryTier,
+  PostProcessRequest,
+  PostProcessResult,
+  ServerConfig,
   SynthesisProgress,
   SynthesizeResult,
   VoiceLogInput,
@@ -848,6 +858,178 @@ export class DigitalSelfEngine {
       persona_markdown: this.store.readPersonaMarkdown(),
       core_memories: this.store.fetchCoreMemories(20),
       recent_memories: this.store.fetchRecentMemories(20),
+      voice_triggers: this.store.getVoiceTriggerConfig(),
+    };
+  }
+
+  public async captureInbox(
+    input: InboxCaptureInput,
+    config: ServerConfig,
+  ): Promise<InboxCaptureResult> {
+    const cleanText = input.text.trim();
+    if (!cleanText) {
+      throw new Error("'text' is required for inbox capture.");
+    }
+    const eventUuid = input.event_uuid?.trim() || randomUUID();
+    const rawText = input.raw_text?.trim() || cleanText;
+    const processedText = rawText !== cleanText ? cleanText : null;
+
+    const ingest = this.ingestLogsBatch([
+      {
+        event_uuid: eventUuid,
+        device_id: input.device_id?.trim() || "unknown-device",
+        device_name: input.device_name ?? null,
+        platform: input.platform ?? "web",
+        timestamp: input.timestamp,
+        mode: "thought_capture",
+        raw_text: rawText,
+        processed_text: processedText,
+        language: input.language ?? "ko",
+        active_app: input.active_app ?? null,
+        audio_duration_ms: input.audio_duration_ms ?? 0,
+      },
+    ]);
+
+    const duplicate = !ingest.inserted_uuids.includes(eventUuid);
+    const inboxPath = config.obsidianInboxPath.trim();
+    if (duplicate) {
+      return {
+        ok: true,
+        duplicate: true,
+        appended: false,
+        file_name: inboxPath ? basename(inboxPath) : null,
+        entry_line: null,
+        reason: "duplicate_event_uuid",
+      };
+    }
+
+    if (!inboxPath) {
+      return {
+        ok: true,
+        duplicate: false,
+        appended: false,
+        file_name: null,
+        entry_line: null,
+        reason: "inbox_path_not_configured",
+      };
+    }
+
+    const template =
+      input.line_template?.trim() ||
+      config.obsidianInboxTemplate ||
+      DEFAULT_APPEND_TEMPLATE;
+
+    const written = await appendToObsidianInbox(
+      inboxPath,
+      template,
+      cleanText,
+      input.timestamp,
+    );
+
+    return {
+      ok: true,
+      duplicate: false,
+      appended: true,
+      file_name: written.fileName,
+      entry_line: written.entryLine,
+    };
+  }
+
+  public async postProcessText(
+    req: PostProcessRequest,
+  ): Promise<PostProcessResult> {
+    const cleanText = req.text.trim();
+    if (!cleanText) {
+      throw new Error("'text' is required for post-processing.");
+    }
+
+    const triggerConfig = this.store.getVoiceTriggerConfig();
+    const rule = req.rule_id
+      ? (triggerConfig.rules.find((r) => r.id === req.rule_id) ?? null)
+      : null;
+
+    const promptTemplate = (req.prompt ?? rule?.prompt ?? "").trim();
+    const shouldUseLlm =
+      Boolean(req.prompt?.trim()) || (rule ? rule.use_llm : true);
+
+    if (!shouldUseLlm || !promptTemplate || !this.llm.isConfigured()) {
+      return {
+        processed_text: cleanText,
+        provider: this.llm.isConfigured() ? "local" : "none",
+        model: "passthrough",
+        rule_id: rule?.id ?? req.rule_id ?? null,
+        used_llm: false,
+      };
+    }
+
+    const { date, time, datetime } = formatTimeParts();
+    const resolvedPrompt = promptTemplate
+      .replaceAll("${datetime}", datetime)
+      .replaceAll("${date}", date)
+      .replaceAll("${time}", time);
+
+    const contextSections: string[] = [];
+    if (req.inject_dictionary !== false) {
+      const dictEntries = this.store
+        .listCorrectionEntries()
+        .filter((e) => e.enabled)
+        .slice(0, 20);
+      if (dictEntries.length > 0) {
+        contextSections.push(
+          "Relevant Personal Glossary:\n" +
+            dictEntries
+              .map((e) => `- "${e.wrong}" -> "${e.correct}"`)
+              .join("\n"),
+        );
+      }
+    }
+    if (req.inject_digital_self) {
+      const persona = this.store.readPersonaMarkdown().trim();
+      const lines: string[] = [];
+      if (req.active_app?.trim()) {
+        lines.push(`- Active application: ${req.active_app.trim()}`);
+      }
+      if (persona) {
+        lines.push(`- User Profile:\n${persona.slice(0, 2000)}`);
+      }
+      if (lines.length > 0) {
+        contextSections.push(`User Context:\n${lines.join("\n")}`);
+      }
+    }
+
+    const hasOutputVar = resolvedPrompt.includes("${output}");
+    const userPrompt = hasOutputVar
+      ? resolvedPrompt.replaceAll("${output}", cleanText)
+      : `${resolvedPrompt}\n\n<transcript>\n${cleanText}\n</transcript>`;
+
+    const messages: LlmChatMessage[] = [];
+    if (contextSections.length > 0) {
+      messages.push({
+        role: "system",
+        content: `${contextSections.join("\n\n")}\n\nFollow the user's transformation instructions strictly and return only the resulting text.`,
+      });
+    }
+    messages.push({
+      role: "user",
+      content: userPrompt,
+    });
+
+    const modelOverride = this.llm.getShortTermModel() || undefined;
+    const res = await this.llm.complete(messages, 0.2, {
+      modelOverride,
+      disableThinking: true,
+    });
+
+    const rawOut = res?.text
+      ?.replace(/<think>[\s\S]*?<\/think>/gi, "")
+      .trim();
+
+    return {
+      processed_text: rawOut && rawOut.length > 0 ? rawOut : cleanText,
+      provider: res?.provider ?? "none",
+      model: res?.model ?? "fallback",
+      rule_id: rule?.id ?? req.rule_id ?? null,
+      used_llm: Boolean(rawOut && rawOut.length > 0),
     };
   }
 

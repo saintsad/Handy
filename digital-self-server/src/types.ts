@@ -156,6 +156,66 @@ export interface ChatResult extends AskResult {
   saved_to_memory: boolean;
 }
 
+export type PostProcessOutputTarget = "paste" | "append_file";
+
+export interface VoiceTriggerRule {
+  id: string;
+  name: string;
+  prompt: string;
+  voice_triggers: string[];
+  use_llm: boolean;
+  output_target: PostProcessOutputTarget;
+  append_line_template: string;
+}
+
+export interface VoiceTriggerConfig {
+  version: number;
+  updated_at: number;
+  enabled: boolean;
+  wake_words: string[];
+  rules: VoiceTriggerRule[];
+}
+
+export interface InboxCaptureInput {
+  event_uuid: string;
+  device_id: string;
+  device_name?: string | null;
+  platform: PlatformKind;
+  timestamp?: number;
+  text: string;
+  raw_text?: string | null;
+  language?: string | null;
+  active_app?: string | null;
+  audio_duration_ms?: number;
+  line_template?: string | null;
+}
+
+export interface InboxCaptureResult {
+  ok: boolean;
+  duplicate: boolean;
+  appended: boolean;
+  file_name: string | null;
+  entry_line: string | null;
+  reason?: string;
+}
+
+export interface PostProcessRequest {
+  text: string;
+  rule_id?: string | null;
+  prompt?: string | null;
+  inject_dictionary?: boolean;
+  inject_digital_self?: boolean;
+  active_app?: string | null;
+}
+
+export interface PostProcessResult {
+  processed_text: string;
+  provider: string;
+  model: string;
+  rule_id: string | null;
+  used_llm: boolean;
+}
+
 export interface DigitalSelfSnapshot {
   schema_version: string;
   generated_at: string;
@@ -169,6 +229,7 @@ export interface DigitalSelfSnapshot {
   persona_markdown: string;
   core_memories: MemoryFragmentRecord[];
   recent_memories: MemoryFragmentRecord[];
+  voice_triggers?: VoiceTriggerConfig;
 }
 
 export interface ServerConfig {
@@ -176,6 +237,8 @@ export interface ServerConfig {
   host: string;
   dataDir: string;
   apiToken: string;
+  obsidianInboxPath: string;
+  obsidianInboxTemplate: string;
   llmProvider: LlmProviderKind;
   llmBaseUrl: string;
   llmApiKey: string;

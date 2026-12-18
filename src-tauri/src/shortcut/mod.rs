@@ -1215,6 +1215,7 @@ pub fn change_voice_trigger_enabled_setting(app: AppHandle, enabled: bool) -> Re
     let mut settings = settings::get_settings(&app);
     settings.voice_trigger_enabled = enabled;
     settings::write_settings(&app, settings);
+    crate::managers::digital_self_server::spawn_push_voice_triggers(&app);
     Ok(())
 }
 
@@ -1227,6 +1228,7 @@ pub fn change_voice_trigger_wake_words_setting(
     let mut settings = settings::get_settings(&app);
     settings.voice_trigger_wake_words = normalize_phrase_list(wake_words);
     settings::write_settings(&app, settings);
+    crate::managers::digital_self_server::spawn_push_voice_triggers(&app);
     Ok(())
 }
 
@@ -1378,6 +1380,7 @@ pub fn add_post_process_prompt(
 
     settings.post_process_prompts.push(new_prompt.clone());
     settings::write_settings(&app, settings);
+    crate::managers::digital_self_server::spawn_push_voice_triggers(&app);
 
     Ok(new_prompt)
 }
@@ -1425,6 +1428,7 @@ pub fn update_post_process_prompt(
             };
         }
         settings::write_settings(&app, settings);
+        crate::managers::digital_self_server::spawn_push_voice_triggers(&app);
         Ok(())
     } else {
         Err(format!("Prompt with id '{}' not found", id))
@@ -1459,6 +1463,7 @@ pub fn delete_post_process_prompt(app: AppHandle, id: String) -> Result<(), Stri
         .retain(|_, prompt_id| prompt_id != &id);
 
     settings::write_settings(&app, settings);
+    crate::managers::digital_self_server::spawn_push_voice_triggers(&app);
     Ok(())
 }
 

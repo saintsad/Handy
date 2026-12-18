@@ -411,6 +411,40 @@ export function renderWebConsoleHtml(
         }
       </div>
     </div>
+
+    <div class="card" style="margin-top: 16px;">
+      <h2>
+        <span>5. 통합 음성 트리거 &amp; 옵시디언 인박스 (PC + Android 공통)</span>
+        <span class="badge" id="inboxBadge">인박스 미설정</span>
+      </h2>
+      <div class="sub">
+        여기서 설정한 호출어와 음성 트리거 규칙은 연결된 Mac(<code>handy2</code>)과 Android 음성 키보드가 자동으로 내려받아 동일하게 사용합니다.
+      </div>
+      <div class="row">
+        <label class="row" style="font-size: 12.5px; cursor: pointer;">
+          <input type="checkbox" id="vtEnabled" style="width: auto;" />
+          <span>음성 트리거 활성화</span>
+        </label>
+        <input id="vtWakeWords" placeholder="호출어 (예: 자비스, Jarvis)" style="flex: 1;" />
+        <button type="button" onclick="saveVoiceTriggerConfig()">규칙 저장</button>
+        <span class="status" id="vtStatus"></span>
+      </div>
+      <div class="row">
+        <input id="vtRuleName" placeholder="규칙 이름 (예: 영어 번역)" style="width: 150px;" />
+        <input id="vtRuleTriggers" placeholder="트리거 키워드 (쉼표 구분: 영어로, 영작)" style="flex: 1;" />
+        <select id="vtRuleTarget" style="width: 150px;">
+          <option value="paste">커서 붙여넣기</option>
+          <option value="append_file">인박스 파일 저장</option>
+        </select>
+        <label class="row" style="font-size: 12px; cursor: pointer;">
+          <input type="checkbox" id="vtRuleUseLlm" style="width: auto;" checked />
+          <span>LLM 사용</span>
+        </label>
+        <button type="button" class="secondary" onclick="addVoiceTriggerRule()">규칙 추가</button>
+      </div>
+      <textarea id="vtRulePrompt" placeholder="LLM 프롬프트 (LLM 사용 시, \${output} 변수 사용 가능)" style="min-height: 64px;"></textarea>
+      <div class="scroll-box" id="vtRuleList"></div>
+    </div>
   </div>
 
   <script>
@@ -439,19 +473,31 @@ export function renderWebConsoleHtml(
 
     let cachedDictEntries = [];
     let cachedCandidates = [];
+    let cachedVoiceTriggerConfig = { enabled: true, wake_words: ["자비스", "Jarvis"], rules: [] };
 
     async function refreshAll() {
       try {
-        const [health, snapshot, logs, candRes, dictRes, spellCfg] = await Promise.all([
+        const [health, snapshot, logs, candRes, dictRes, spellCfg, vtCfg] = await Promise.all([
           api("/health"),
           api("/api/v1/snapshot"),
           api("/api/v1/logs?limit=25"),
           api("/api/v1/correction-candidates?status=pending&limit=100"),
           api("/api/v1/dictionary"),
           api("/api/v1/spellcheck-settings"),
+          api("/api/v1/voice-triggers"),
         ]);
         document.getElementById("llmBadge").textContent =
           "LLM: " + health.llm_provider + (health.llm_configured ? " (ready)" : " (offline fallback)");
+        const inboxBadge = document.getElementById("inboxBadge");
+        if (inboxBadge) {
+          if (health.inbox_configured) {
+            inboxBadge.className = "badge done";
+            inboxBadge.textContent = "연결됨: " + (health.inbox_file_name || "Inbox");
+          } else {
+            inboxBadge.className = "badge pending";
+            inboxBadge.textContent = "OBSIDIAN_INBOX_PATH 미설정";
+          }
+        }
         applyStats(snapshot.stats);
         document.getElementById("personaEditor").value = snapshot.persona_markdown;
         document.getElementById("autoCollectCheck").checked = Boolean(spellCfg.auto_collect_enabled);
@@ -483,11 +529,102 @@ export function renderWebConsoleHtml(
 
         cachedCandidates = candRes.candidates || [];
         cachedDictEntries = dictRes.entries || [];
+        cachedVoiceTriggerConfig = vtCfg || cachedVoiceTriggerConfig;
         renderCandidates();
         renderDictionary();
+        renderVoiceTriggers();
       } catch (err) {
         document.getElementById("captureStatus").textContent = "오류: " + err.message;
       }
+    }
+
+    function renderVoiceTriggers() {
+      document.getElementById("vtEnabled").checked = Boolean(cachedVoiceTriggerConfig.enabled);
+      document.getElementById("vtWakeWords").value = (cachedVoiceTriggerConfig.wake_words || []).join(", ");
+      const box = document.getElementById("vtRuleList");
+      box.innerHTML = "";
+      const rules = cachedVoiceTriggerConfig.rules || [];
+      if (!rules.length) {
+        box.innerHTML = '<div class="sub">등록된 트리거 규칙이 없습니다.</div>';
+        return;
+      }
+      rules.forEach((r, idx) => {
+        const div = document.createElement("div");
+        div.className = "log-item";
+        div.style.display = "flex";
+        div.style.justifyContent = "space-between";
+        div.style.alignItems = "center";
+        div.style.gap = "8px";
+        const targetLabel = r.output_target === "append_file" ? "인박스 저장" : "커서 붙여넣기";
+        const llmLabel = r.use_llm ? "LLM 사용" : "원문 통과";
+        div.innerHTML =
+          '<div style="min-width:0;flex:1;">' +
+          "<div><strong>" + escapeHtml(r.name) + "</strong> " +
+          '<span class="badge done">' + targetLabel + "</span> " +
+          '<span class="badge">' + llmLabel + "</span></div>" +
+          '<div class="sub" style="font-size:11.5px;">트리거: ' +
+          escapeHtml((r.voice_triggers || []).join(", ") || "-") +
+          "</div></div>" +
+          '<button type="button" class="secondary vt-del-btn" style="padding:4px 8px;font-size:11.5px;">삭제</button>';
+        div.querySelector(".vt-del-btn").onclick = async () => {
+          cachedVoiceTriggerConfig.rules = rules.filter((_, i) => i !== idx);
+          await saveVoiceTriggerConfig();
+        };
+        box.appendChild(div);
+      });
+    }
+
+    async function saveVoiceTriggerConfig() {
+      const enabled = document.getElementById("vtEnabled").checked;
+      const wakeWords = document.getElementById("vtWakeWords").value
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      try {
+        cachedVoiceTriggerConfig = await api("/api/v1/voice-triggers", {
+          method: "PUT",
+          body: JSON.stringify({
+            enabled,
+            wake_words: wakeWords,
+            rules: cachedVoiceTriggerConfig.rules || [],
+          }),
+        });
+        renderVoiceTriggers();
+        document.getElementById("vtStatus").textContent = "저장 완료";
+      } catch (err) {
+        document.getElementById("vtStatus").textContent = "저장 실패: " + err.message;
+      }
+    }
+
+    async function addVoiceTriggerRule() {
+      const name = document.getElementById("vtRuleName").value.trim();
+      const triggers = document.getElementById("vtRuleTriggers").value
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const output_target = document.getElementById("vtRuleTarget").value;
+      const use_llm = document.getElementById("vtRuleUseLlm").checked;
+      const prompt = document.getElementById("vtRulePrompt").value.trim();
+      if (!name || !triggers.length) {
+        document.getElementById("vtStatus").textContent = "규칙 이름과 트리거를 입력하세요.";
+        return;
+      }
+      cachedVoiceTriggerConfig.rules = [
+        ...(cachedVoiceTriggerConfig.rules || []),
+        {
+          id: "rule_" + Date.now(),
+          name,
+          voice_triggers: triggers,
+          use_llm,
+          prompt,
+          output_target,
+          append_line_template: "- {{YYYY-MM-DD HH:mm}} {{text}}",
+        },
+      ];
+      document.getElementById("vtRuleName").value = "";
+      document.getElementById("vtRuleTriggers").value = "";
+      document.getElementById("vtRulePrompt").value = "";
+      await saveVoiceTriggerConfig();
     }
 
     async function deleteServerLog(id) {

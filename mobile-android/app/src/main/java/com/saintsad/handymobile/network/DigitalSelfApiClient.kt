@@ -50,6 +50,18 @@ data class SnapshotResult(
     val personaMarkdown: String
 )
 
+data class InboxCaptureResponse(
+    val ok: Boolean,
+    val duplicate: Boolean,
+    val appended: Boolean,
+    val fileName: String?
+)
+
+data class PostProcessResponse(
+    val processedText: String,
+    val usedLlm: Boolean
+)
+
 object DigitalSelfApiClient {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
@@ -297,4 +309,82 @@ object DigitalSelfApiClient {
             )
             obj.toString()
         }
+
+    suspend fun fetchVoiceTriggerConfigJson(serverUrl: String, token: String): String =
+        withContext(Dispatchers.IO) {
+            val base = normalizeUrl(serverUrl)
+            val obj = executeJson(
+                Request.Builder()
+                    .url("$base/api/v1/voice-triggers")
+                    .withAuth(token)
+                    .get()
+                    .build()
+            )
+            obj.toString()
+        }
+
+    suspend fun sendInboxCapture(
+        serverUrl: String,
+        token: String,
+        item: LocalVoiceLog
+    ): InboxCaptureResponse = withContext(Dispatchers.IO) {
+        val base = normalizeUrl(serverUrl)
+        val text = item.editedText?.takeIf { it.isNotBlank() } ?: item.rawText
+        val payload = JSONObject().apply {
+            put("event_uuid", item.eventUuid)
+            put("device_id", item.deviceId)
+            put("device_name", item.deviceName)
+            put("platform", "android")
+            put("timestamp", item.timestamp)
+            put("text", text)
+            put("raw_text", item.rawText)
+            put("language", item.language)
+            if (!item.activeApp.isNullOrBlank()) put("active_app", item.activeApp)
+            put("audio_duration_ms", item.audioDurationMs)
+            if (!item.lineTemplate.isNullOrBlank()) put("line_template", item.lineTemplate)
+        }.toString().toRequestBody(jsonMedia)
+        val obj = executeJson(
+            Request.Builder()
+                .url("$base/api/v1/inbox")
+                .withAuth(token)
+                .post(payload)
+                .build()
+        )
+        InboxCaptureResponse(
+            ok = obj.optBoolean("ok", true),
+            duplicate = obj.optBoolean("duplicate", false),
+            appended = obj.optBoolean("appended", false),
+            fileName = obj.optString("file_name", "").takeIf { it.isNotBlank() }
+        )
+    }
+
+    suspend fun postProcessText(
+        serverUrl: String,
+        token: String,
+        text: String,
+        ruleId: String?,
+        prompt: String?,
+        activeApp: String?
+    ): PostProcessResponse = withContext(Dispatchers.IO) {
+        val base = normalizeUrl(serverUrl)
+        val payload = JSONObject().apply {
+            put("text", text)
+            if (!ruleId.isNullOrBlank()) put("rule_id", ruleId)
+            if (!prompt.isNullOrBlank()) put("prompt", prompt)
+            put("inject_dictionary", true)
+            put("inject_digital_self", true)
+            if (!activeApp.isNullOrBlank()) put("active_app", activeApp)
+        }.toString().toRequestBody(jsonMedia)
+        val obj = executeJson(
+            Request.Builder()
+                .url("$base/api/v1/post-process")
+                .withAuth(token)
+                .post(payload)
+                .build()
+        )
+        PostProcessResponse(
+            processedText = obj.optString("processed_text", text).ifBlank { text },
+            usedLlm = obj.optBoolean("used_llm", false)
+        )
+    }
 }

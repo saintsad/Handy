@@ -437,12 +437,15 @@ pub async fn test_digital_self_server(
 #[tauri::command]
 #[specta::specta]
 pub async fn sync_digital_self_to_server(
+    app: tauri::AppHandle,
     digital_self: State<'_, Arc<DigitalSelfManager>>,
 ) -> Result<ServerSyncResult, String> {
-    digital_self
+    let res = digital_self
         .sync_pending_logs_to_server()
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    let _ = digital_self_server::sync_voice_triggers_from_server(&app).await;
+    Ok(res)
 }
 
 #[tauri::command]

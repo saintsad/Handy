@@ -1,19 +1,23 @@
 import { existsSync } from "node:fs";
 import { networkInterfaces } from "node:os";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import { DigitalSelfStore } from "./db";
 import { DigitalSelfEngine } from "./engine";
+import { DEFAULT_APPEND_TEMPLATE } from "./inbox";
 import { LlmGateway } from "./llm";
 import type {
   CandidateCategory,
   CandidateConfidence,
   CandidateStatus,
   EntrySource,
+  InboxCaptureInput,
   JarvisMode,
   LlmProviderKind,
   MatchMode,
+  PostProcessRequest,
   ServerConfig,
   VoiceLogInput,
+  VoiceTriggerConfig,
 } from "./types";
 import { renderWebConsoleHtml } from "./ui";
 
@@ -33,6 +37,13 @@ export function loadConfigFromEnv(
     host: overrides?.host ?? (process.env.HOST || "0.0.0.0"),
     dataDir: overrides?.dataDir ?? resolve(process.env.DATA_DIR || "./data"),
     apiToken: overrides?.apiToken ?? (process.env.API_TOKEN || "").trim(),
+    obsidianInboxPath:
+      overrides?.obsidianInboxPath ??
+      (process.env.OBSIDIAN_INBOX_PATH || "").trim(),
+    obsidianInboxTemplate:
+      overrides?.obsidianInboxTemplate ??
+      ((process.env.OBSIDIAN_INBOX_TEMPLATE || "").trim() ||
+        DEFAULT_APPEND_TEMPLATE),
     llmProvider: overrides?.llmProvider ?? llmProvider,
     llmBaseUrl:
       overrides?.llmBaseUrl ?? (process.env.LLM_BASE_URL || "").trim(),
@@ -162,6 +173,10 @@ export function createApp(config: ServerConfig) {
         },
         lan_urls: getLanUrls(config.port),
         apk_available: existsSync(apkPath),
+        inbox_configured: Boolean(config.obsidianInboxPath.trim()),
+        inbox_file_name: config.obsidianInboxPath.trim()
+          ? basename(config.obsidianInboxPath.trim())
+          : null,
         stats: store.getStats(),
       });
     }
@@ -349,6 +364,55 @@ export function createApp(config: ServerConfig) {
 
       if (req.method === "GET" && path === "/api/v1/snapshot") {
         return jsonResponse(engine.getSnapshot());
+      }
+
+      if (req.method === "GET" && path === "/api/v1/voice-triggers") {
+        return jsonResponse(store.getVoiceTriggerConfig());
+      }
+
+      if (req.method === "PUT" && path === "/api/v1/voice-triggers") {
+        const body = await readJsonBody<Partial<VoiceTriggerConfig>>(req);
+        return jsonResponse(store.setVoiceTriggerConfig(body));
+      }
+
+      if (req.method === "POST" && path === "/api/v1/inbox") {
+        const body = await readJsonBody<Partial<InboxCaptureInput>>(req);
+        if (!body.text?.trim()) {
+          return errorResponse("'text' string is required.", 400);
+        }
+        const res = await engine.captureInbox(
+          {
+            event_uuid: body.event_uuid || "",
+            device_id: body.device_id || "unknown-device",
+            device_name: body.device_name ?? null,
+            platform: body.platform ?? "web",
+            timestamp: body.timestamp,
+            text: body.text,
+            raw_text: body.raw_text ?? null,
+            language: body.language ?? "ko",
+            active_app: body.active_app ?? null,
+            audio_duration_ms: body.audio_duration_ms ?? 0,
+            line_template: body.line_template ?? null,
+          },
+          config,
+        );
+        return jsonResponse(res);
+      }
+
+      if (req.method === "POST" && path === "/api/v1/post-process") {
+        const body = await readJsonBody<Partial<PostProcessRequest>>(req);
+        if (!body.text?.trim()) {
+          return errorResponse("'text' string is required.", 400);
+        }
+        const res = await engine.postProcessText({
+          text: body.text,
+          rule_id: body.rule_id ?? null,
+          prompt: body.prompt ?? null,
+          inject_dictionary: body.inject_dictionary,
+          inject_digital_self: body.inject_digital_self,
+          active_app: body.active_app ?? null,
+        });
+        return jsonResponse(res);
       }
 
       if (req.method === "PUT" && path === "/api/v1/profile") {

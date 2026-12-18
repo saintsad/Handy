@@ -622,3 +622,215 @@ pub async fn resolve_review_candidate(
         entry: raw.entry,
     })
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ServerVoiceTriggerRule {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default)]
+    pub voice_triggers: Vec<String>,
+    #[serde(default = "default_server_use_llm")]
+    pub use_llm: bool,
+    #[serde(default)]
+    pub output_target: crate::settings::PostProcessOutputTarget,
+    #[serde(default = "crate::settings::default_append_line_template")]
+    pub append_line_template: String,
+}
+
+fn default_server_use_llm() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ServerVoiceTriggerConfig {
+    #[serde(default = "default_vt_version")]
+    pub version: i64,
+    #[serde(default)]
+    pub updated_at: i64,
+    #[serde(default = "default_server_use_llm")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub wake_words: Vec<String>,
+    #[serde(default)]
+    pub rules: Vec<ServerVoiceTriggerRule>,
+}
+
+fn default_vt_version() -> i64 {
+    1
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RemoteInboxCapture {
+    pub event_uuid: String,
+    pub device_id: String,
+    pub device_name: Option<String>,
+    pub platform: String,
+    pub timestamp: i64,
+    pub text: String,
+    pub raw_text: Option<String>,
+    pub language: Option<String>,
+    pub active_app: Option<String>,
+    pub audio_duration_ms: i64,
+    pub line_template: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct ServerInboxCaptureResult {
+    pub ok: bool,
+    pub duplicate: bool,
+    pub appended: bool,
+    pub file_name: Option<String>,
+    pub entry_line: Option<String>,
+    pub reason: Option<String>,
+}
+
+pub async fn fetch_voice_trigger_config(
+    url: &str,
+    token: &str,
+) -> Result<ServerVoiceTriggerConfig> {
+    let base = normalize_base_url(url)?;
+    let client = build_client(10)?;
+    let res = apply_auth(client.get(format!("{}/api/v1/voice-triggers", base)), token)
+        .send()
+        .await
+        .map_err(|e| anyhow!("Failed to fetch voice triggers from server: {}", e))?;
+    decode_json(res).await
+}
+
+pub async fn update_voice_trigger_config(
+    url: &str,
+    token: &str,
+    enabled: bool,
+    wake_words: &[String],
+    rules: &[ServerVoiceTriggerRule],
+) -> Result<ServerVoiceTriggerConfig> {
+    let base = normalize_base_url(url)?;
+    let client = build_client(10)?;
+    let res = apply_auth(client.put(format!("{}/api/v1/voice-triggers", base)), token)
+        .json(&serde_json::json!({
+            "enabled": enabled,
+            "wake_words": wake_words,
+            "rules": rules,
+        }))
+        .send()
+        .await
+        .map_err(|e| anyhow!("Failed to update voice triggers on server: {}", e))?;
+    decode_json(res).await
+}
+
+pub async fn send_inbox_capture(
+    url: &str,
+    token: &str,
+    item: RemoteInboxCapture,
+) -> Result<ServerInboxCaptureResult> {
+    let base = normalize_base_url(url)?;
+    let client = build_client(15)?;
+    let res = apply_auth(client.post(format!("{}/api/v1/inbox", base)), token)
+        .json(&item)
+        .send()
+        .await
+        .map_err(|e| anyhow!("Failed to send inbox capture to server: {}", e))?;
+    decode_json(res).await
+}
+
+fn rules_from_prompts(prompts: &[crate::settings::LLMPrompt]) -> Vec<ServerVoiceTriggerRule> {
+    prompts
+        .iter()
+        .map(|p| ServerVoiceTriggerRule {
+            id: p.id.clone(),
+            name: p.name.clone(),
+            prompt: p.prompt.clone(),
+            voice_triggers: p.voice_triggers.clone(),
+            use_llm: p.use_llm,
+            output_target: p.output_target,
+            append_line_template: p.append_line_template.clone(),
+        })
+        .collect()
+}
+
+pub async fn sync_voice_triggers_from_server(app: &tauri::AppHandle) -> Result<()> {
+    let settings = crate::settings::get_settings(app);
+    if !settings.digital_self_server_enabled {
+        return Ok(());
+    }
+    let cfg = fetch_voice_trigger_config(
+        &settings.digital_self_server_url,
+        &settings.digital_self_server_token,
+    )
+    .await?;
+
+    let mut next = crate::settings::get_settings(app);
+    let mut changed = false;
+
+    if next.voice_trigger_enabled != cfg.enabled {
+        next.voice_trigger_enabled = cfg.enabled;
+        changed = true;
+    }
+    if next.voice_trigger_wake_words != cfg.wake_words {
+        next.voice_trigger_wake_words = cfg.wake_words;
+        changed = true;
+    }
+
+    for rule in cfg.rules {
+        if let Some(existing) = next
+            .post_process_prompts
+            .iter_mut()
+            .find(|p| p.id == rule.id)
+        {
+            if existing.name != rule.name
+                || existing.prompt != rule.prompt
+                || existing.voice_triggers != rule.voice_triggers
+                || existing.use_llm != rule.use_llm
+                || existing.output_target != rule.output_target
+                || existing.append_line_template != rule.append_line_template
+            {
+                existing.name = rule.name;
+                existing.prompt = rule.prompt;
+                existing.voice_triggers = rule.voice_triggers;
+                existing.use_llm = rule.use_llm;
+                existing.output_target = rule.output_target;
+                existing.append_line_template = rule.append_line_template;
+                changed = true;
+            }
+        } else {
+            next.post_process_prompts.push(crate::settings::LLMPrompt {
+                id: rule.id,
+                name: rule.name,
+                prompt: rule.prompt,
+                voice_triggers: rule.voice_triggers,
+                use_llm: rule.use_llm,
+                output_target: rule.output_target,
+                output_file_path: String::new(),
+                append_line_template: rule.append_line_template,
+            });
+            changed = true;
+        }
+    }
+
+    if changed {
+        crate::settings::write_settings(app, next);
+    }
+    Ok(())
+}
+
+pub fn spawn_push_voice_triggers(app: &tauri::AppHandle) {
+    let settings = crate::settings::get_settings(app);
+    if !settings.digital_self_server_enabled {
+        return;
+    }
+    let url = settings.digital_self_server_url.clone();
+    let token = settings.digital_self_server_token.clone();
+    let enabled = settings.voice_trigger_enabled;
+    let wake_words = settings.voice_trigger_wake_words.clone();
+    let rules = rules_from_prompts(&settings.post_process_prompts);
+
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) =
+            update_voice_trigger_config(&url, &token, enabled, &wake_words, &rules).await
+        {
+            log::debug!("Background voice trigger push to server skipped: {}", e);
+        }
+    });
+}

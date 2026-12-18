@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp, loadConfigFromEnv } from "../src/server";
@@ -777,5 +777,114 @@ Intro line.
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+
+  it("manages voice triggers, deduplicates inbox appends, and runs post-process", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "digital-self-inbox-test-"));
+    tempDirs.push(dataDir);
+    const inboxFile = join(dataDir, "01_Inbox.md");
+    writeFileSync(inboxFile, "# Inbox\n", "utf8");
+
+    const config = loadConfigFromEnv({
+      dataDir,
+      obsidianInboxPath: inboxFile,
+      llmProvider: "none",
+    });
+    const { handler } = createApp(config);
+
+    // 1. Default voice triggers & snapshot exposure
+    const vtRes = await handler(
+      new Request("http://localhost/api/v1/voice-triggers"),
+    );
+    expect(vtRes.status).toBe(200);
+    const vtJson = (await vtRes.json()) as {
+      enabled: boolean;
+      wake_words: string[];
+      rules: Array<{ id: string }>;
+    };
+    expect(vtJson.enabled).toBe(true);
+    expect(vtJson.wake_words).toContain("자비스");
+    expect(vtJson.rules.some((r) => r.id === "default_inbox_capture")).toBe(
+      true,
+    );
+
+    const putRes = await handler(
+      new Request("http://localhost/api/v1/voice-triggers", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          wake_words: ["자비스", "자비스야", "Jarvis"],
+        }),
+      }),
+    );
+    expect(putRes.status).toBe(200);
+
+    // 2. Inbox append with event_uuid idempotency
+    const payload = {
+      event_uuid: "inbox-evt-1",
+      device_id: "galaxy-s24",
+      platform: "android",
+      timestamp: 1797556000,
+      text: "주말에 홈서버 백업 점검",
+      raw_text: "자비스 인박스, 주말에 홈서버 백업 점검",
+    };
+
+    const firstInbox = await handler(
+      new Request("http://localhost/api/v1/inbox", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }),
+    );
+    expect(firstInbox.status).toBe(200);
+    const firstJson = (await firstInbox.json()) as {
+      ok: boolean;
+      duplicate: boolean;
+      appended: boolean;
+      file_name: string;
+    };
+    expect(firstJson.ok).toBe(true);
+    expect(firstJson.duplicate).toBe(false);
+    expect(firstJson.appended).toBe(true);
+    expect(firstJson.file_name).toBe("01_Inbox.md");
+
+    const dupInbox = await handler(
+      new Request("http://localhost/api/v1/inbox", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }),
+    );
+    expect(dupInbox.status).toBe(200);
+    const dupJson = (await dupInbox.json()) as {
+      duplicate: boolean;
+      appended: boolean;
+    };
+    expect(dupJson.duplicate).toBe(true);
+    expect(dupJson.appended).toBe(false);
+
+    const content = readFileSync(inboxFile, "utf8");
+    const lines = content.trim().split("\n");
+    expect(lines.length).toBe(2);
+    expect(lines[1]).toContain("주말에 홈서버 백업 점검");
+
+    // 3. Post-process passthrough when LLM is none
+    const ppRes = await handler(
+      new Request("http://localhost/api/v1/post-process", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: "오늘 회의 내일로 미룹시다",
+          rule_id: "default_improve_transcriptions",
+        }),
+      }),
+    );
+    expect(ppRes.status).toBe(200);
+    const ppJson = (await ppRes.json()) as {
+      processed_text: string;
+      used_llm: boolean;
+    };
+    expect(ppJson.processed_text).toBe("오늘 회의 내일로 미룹시다");
+    expect(ppJson.used_llm).toBe(false);
   });
 });

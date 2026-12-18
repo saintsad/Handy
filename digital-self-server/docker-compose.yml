@@ -11,6 +11,9 @@ services:
       DATA_DIR: /data
       HOST: 0.0.0.0
       PORT: 8790
+      TZ: Asia/Seoul
+      OBSIDIAN_INBOX_PATH: ${OBSIDIAN_INBOX_PATH:-/vault/01_Inbox.md}
     volumes:
       - ./data:/data
       - ../mobile-android/app/build/outputs/apk/debug:/mobile-android/app/build/outputs/apk/debug:ro
+      - ${OBSIDIAN_VAULT_DIR:-/Volumes/SN770 2T/_/Obsidian/Project}:/vault

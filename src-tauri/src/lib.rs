@@ -237,6 +237,7 @@ fn initialize_core_logic(app_handle: &AppHandle) {
 
     if let Some((srv_url, srv_token, _)) = digital_self_manager.server_config() {
         let dict_bg = Arc::clone(&dictionary_manager);
+        let app_bg = app_handle.clone();
         tauri::async_runtime::spawn(async move {
             match managers::digital_self_server::fetch_dictionary(&srv_url, &srv_token).await {
                 Ok(entries) => {
@@ -247,6 +248,11 @@ fn initialize_core_logic(app_handle: &AppHandle) {
                 Err(e) => {
                     log::debug!("Startup server dictionary sync skipped: {}", e);
                 }
+            }
+            if let Err(e) =
+                managers::digital_self_server::sync_voice_triggers_from_server(&app_bg).await
+            {
+                log::debug!("Startup server voice trigger sync skipped: {}", e);
             }
         });
     }

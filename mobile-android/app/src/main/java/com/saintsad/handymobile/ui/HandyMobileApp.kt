@@ -223,7 +223,14 @@ fun HandyMobileApp() {
                                 val dictCount = runCatching {
                                     SyncCoordinator.syncDictionary(context, force = true)
                                 }.getOrDefault(-1)
-                                val dictSuffix = if (dictCount >= 0) " · 사전 ${dictCount}개 동기화" else ""
+                                val triggerCount = runCatching {
+                                    SyncCoordinator.syncVoiceTriggers(context, force = true)
+                                }.getOrDefault(-1)
+                                val dictSuffix = buildString {
+                                    if (dictCount >= 0) append(" · 사전 ${dictCount}개")
+                                    if (triggerCount >= 0) append(" · 트리거 ${triggerCount}개")
+                                    if (isNotEmpty()) append(" 동기화")
+                                }
                                 if (andSynthesize) {
                                     val synthRes = DigitalSelfApiClient.startSynthesis(
                                         prefs.serverUrl,

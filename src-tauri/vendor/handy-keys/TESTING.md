@@ -68,5 +68,5 @@ Dumps every event the listener emits (timestamps, key, modifiers, raw
 modifier bits). Use it for hardware characterization sessions ("does F13
 carry Fn on this keyboard?", "what does this layout report for the key
 next to 1?") and ask bug reporters to paste its output. A key that
-produces *no* output is itself a finding — it means the platform backend
+produces _no_ output is itself a finding — it means the platform backend
 cannot map it.

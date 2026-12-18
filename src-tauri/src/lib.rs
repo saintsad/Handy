@@ -235,24 +235,48 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     app_handle.manage(tray::TrayState::new());
     app_handle.manage(TranscriptionJobManager::new(app_handle));
 
-    if let Some((srv_url, srv_token, _)) = digital_self_manager.server_config() {
+    {
         let dict_bg = Arc::clone(&dictionary_manager);
+        let dsm_bg = Arc::clone(&digital_self_manager);
         let app_bg = app_handle.clone();
         tauri::async_runtime::spawn(async move {
-            match managers::digital_self_server::fetch_dictionary(&srv_url, &srv_token).await {
-                Ok(entries) => {
-                    if let Err(e) = dict_bg.replace_entries_from_server(entries) {
-                        log::warn!("Startup server dictionary cache update failed: {}", e);
+            if let Some((srv_url, srv_token, _)) = dsm_bg.server_config() {
+                match managers::digital_self_server::fetch_dictionary(&srv_url, &srv_token).await {
+                    Ok(entries) => {
+                        if let Err(e) = dict_bg.replace_entries_from_server(entries) {
+                            log::warn!("Startup server dictionary cache update failed: {}", e);
+                        }
+                    }
+                    Err(e) => {
+                        log::debug!("Startup server dictionary sync skipped: {}", e);
                     }
                 }
-                Err(e) => {
-                    log::debug!("Startup server dictionary sync skipped: {}", e);
+                if let Err(e) =
+                    managers::digital_self_server::sync_voice_triggers_from_server(&app_bg).await
+                {
+                    log::debug!("Startup server voice trigger sync skipped: {}", e);
                 }
             }
-            if let Err(e) =
-                managers::digital_self_server::sync_voice_triggers_from_server(&app_bg).await
-            {
-                log::debug!("Startup server voice trigger sync skipped: {}", e);
+
+            // Periodically refresh voice triggers & dictionary from the server so edits
+            // made in the server Web Console propagate to Mac automatically.
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(45));
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                if let Some((srv_url, srv_token, _)) = dsm_bg.server_config() {
+                    if let Err(e) =
+                        managers::digital_self_server::sync_voice_triggers_from_server(&app_bg)
+                            .await
+                    {
+                        log::debug!("Periodic server voice trigger sync skipped: {}", e);
+                    }
+                    if let Ok(entries) =
+                        managers::digital_self_server::fetch_dictionary(&srv_url, &srv_token).await
+                    {
+                        let _ = dict_bg.replace_entries_from_server(entries);
+                    }
+                }
             }
         });
     }

@@ -1,11 +1,12 @@
 import { existsSync } from "node:fs";
 import { networkInterfaces } from "node:os";
-import { basename, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { DigitalSelfStore } from "./db";
 import { DigitalSelfEngine } from "./engine";
-import { DEFAULT_APPEND_TEMPLATE } from "./inbox";
+import { DEFAULT_APPEND_TEMPLATE, listVaultFiles } from "./inbox";
 import { LlmGateway } from "./llm";
 import type {
+  AppActionInput,
   CandidateCategory,
   CandidateConfidence,
   CandidateStatus,
@@ -32,18 +33,28 @@ export function loadConfigFromEnv(
       ? providerRaw
       : "none";
 
+  const obsidianInboxPath =
+    overrides?.obsidianInboxPath ??
+    (process.env.OBSIDIAN_INBOX_PATH || "").trim();
+  const obsidianVaultRoot =
+    overrides?.obsidianVaultRoot ??
+    ((process.env.OBSIDIAN_VAULT_ROOT || "").trim() ||
+      (obsidianInboxPath ? dirname(obsidianInboxPath) : ""));
+
   return {
     port: overrides?.port ?? Number(process.env.PORT || 8790),
     host: overrides?.host ?? (process.env.HOST || "0.0.0.0"),
     dataDir: overrides?.dataDir ?? resolve(process.env.DATA_DIR || "./data"),
     apiToken: overrides?.apiToken ?? (process.env.API_TOKEN || "").trim(),
-    obsidianInboxPath:
-      overrides?.obsidianInboxPath ??
-      (process.env.OBSIDIAN_INBOX_PATH || "").trim(),
+    obsidianVaultRoot,
+    obsidianInboxPath,
     obsidianInboxTemplate:
       overrides?.obsidianInboxTemplate ??
       ((process.env.OBSIDIAN_INBOX_TEMPLATE || "").trim() ||
         DEFAULT_APPEND_TEMPLATE),
+    hostAppBridgeUrl:
+      overrides?.hostAppBridgeUrl ??
+      (process.env.HOST_APP_BRIDGE_URL || "").trim(),
     llmProvider: overrides?.llmProvider ?? llmProvider,
     llmBaseUrl:
       overrides?.llmBaseUrl ?? (process.env.LLM_BASE_URL || "").trim(),
@@ -366,6 +377,19 @@ export function createApp(config: ServerConfig) {
         return jsonResponse(engine.getSnapshot());
       }
 
+      if (req.method === "GET" && path === "/api/v1/vault-files") {
+        const files = listVaultFiles(
+          config.obsidianVaultRoot,
+          config.obsidianInboxPath,
+        );
+        return jsonResponse({
+          vault_root_configured: Boolean(
+            config.obsidianVaultRoot.trim() || config.obsidianInboxPath.trim(),
+          ),
+          files,
+        });
+      }
+
       if (req.method === "GET" && path === "/api/v1/voice-triggers") {
         return jsonResponse(store.getVoiceTriggerConfig());
       }
@@ -375,7 +399,10 @@ export function createApp(config: ServerConfig) {
         return jsonResponse(store.setVoiceTriggerConfig(body));
       }
 
-      if (req.method === "POST" && path === "/api/v1/inbox") {
+      if (
+        req.method === "POST" &&
+        (path === "/api/v1/inbox" || path === "/api/v1/file-append")
+      ) {
         const body = await readJsonBody<Partial<InboxCaptureInput>>(req);
         if (!body.text?.trim()) {
           return errorResponse("'text' string is required.", 400);
@@ -392,7 +419,33 @@ export function createApp(config: ServerConfig) {
             language: body.language ?? "ko",
             active_app: body.active_app ?? null,
             audio_duration_ms: body.audio_duration_ms ?? 0,
+            target_path: body.target_path ?? null,
             line_template: body.line_template ?? null,
+          },
+          config,
+        );
+        return jsonResponse(res);
+      }
+
+      if (req.method === "POST" && path === "/api/v1/app-action") {
+        const body = await readJsonBody<Partial<AppActionInput>>(req);
+        if (!body.text?.trim()) {
+          return errorResponse("'text' string is required.", 400);
+        }
+        const res = await engine.executeAppAction(
+          {
+            event_uuid: body.event_uuid || "",
+            device_id: body.device_id || "unknown-device",
+            device_name: body.device_name ?? null,
+            platform: body.platform ?? "web",
+            timestamp: body.timestamp,
+            text: body.text,
+            raw_text: body.raw_text ?? null,
+            language: body.language ?? "ko",
+            active_app: body.active_app ?? null,
+            audio_duration_ms: body.audio_duration_ms ?? 0,
+            rule_id: body.rule_id ?? null,
+            url_template: body.url_template ?? null,
           },
           config,
         );

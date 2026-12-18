@@ -93,6 +93,7 @@ pub enum PostProcessOutputTarget {
     #[default]
     Paste,
     AppendFile,
+    AppScheme,
 }
 
 fn default_prompt_use_llm() -> bool {
@@ -118,6 +119,8 @@ pub struct LLMPrompt {
     pub output_file_path: String,
     #[serde(default = "default_append_line_template")]
     pub append_line_template: String,
+    #[serde(default)]
+    pub app_url_template: String,
 }
 
 /// Request format a post-processing endpoint speaks. Built-in providers have a
@@ -1066,6 +1069,7 @@ fn default_inbox_prompt() -> LLMPrompt {
         output_target: PostProcessOutputTarget::AppendFile,
         output_file_path: String::new(),
         append_line_template: default_append_line_template(),
+        app_url_template: String::new(),
     }
 }
 
@@ -1080,6 +1084,7 @@ fn default_post_process_prompts() -> Vec<LLMPrompt> {
             output_target: PostProcessOutputTarget::Paste,
             output_file_path: String::new(),
             append_line_template: default_append_line_template(),
+            app_url_template: String::new(),
         },
         default_inbox_prompt(),
     ]
@@ -2503,6 +2508,7 @@ mod tests {
             output_target: PostProcessOutputTarget::Paste,
             output_file_path: String::new(),
             append_line_template: default_append_line_template(),
+            app_url_template: String::new(),
         });
         let first_id = settings.post_process_prompts[0].id.clone();
         settings.post_process_selected_prompt_id = Some(first_id.clone());

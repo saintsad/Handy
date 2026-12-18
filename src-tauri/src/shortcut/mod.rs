@@ -1359,6 +1359,7 @@ pub fn add_post_process_prompt(
     output_target: Option<PostProcessOutputTarget>,
     output_file_path: Option<String>,
     append_line_template: Option<String>,
+    app_url_template: Option<String>,
 ) -> Result<LLMPrompt, String> {
     let mut settings = settings::get_settings(&app);
 
@@ -1376,6 +1377,7 @@ pub fn add_post_process_prompt(
         append_line_template: append_line_template
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(default_append_line_template),
+        app_url_template: app_url_template.unwrap_or_default().trim().to_string(),
     };
 
     settings.post_process_prompts.push(new_prompt.clone());
@@ -1398,6 +1400,7 @@ pub fn update_post_process_prompt(
     output_target: Option<PostProcessOutputTarget>,
     output_file_path: Option<String>,
     append_line_template: Option<String>,
+    app_url_template: Option<String>,
 ) -> Result<(), String> {
     let mut settings = settings::get_settings(&app);
 
@@ -1426,6 +1429,9 @@ pub fn update_post_process_prompt(
             } else {
                 template
             };
+        }
+        if let Some(url_tpl) = app_url_template {
+            existing_prompt.app_url_template = url_tpl.trim().to_string();
         }
         settings::write_settings(&app, settings);
         crate::managers::digital_self_server::spawn_push_voice_triggers(&app);

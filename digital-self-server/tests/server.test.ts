@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp, loadConfigFromEnv } from "../src/server";
@@ -44,6 +50,8 @@ describe("digital-self-server API", () => {
     expect(uiRes.status).toBe(200);
     const uiHtml = await uiRes.text();
     expect(uiHtml).toContain("Sovereign Digital Self");
+    expect(uiHtml.match(/<nav class="tab-bar"/g)?.length).toBe(1);
+    expect(uiHtml.match(/class="tab-panel/g)?.length).toBe(4);
     const scriptMatch = uiHtml.match(/<script>([\s\S]*)<\/script>/);
     expect(scriptMatch).toBeTruthy();
     expect(() => new Function(scriptMatch![1])).not.toThrow();
@@ -886,5 +894,235 @@ Intro line.
     };
     expect(ppJson.processed_text).toBe("오늘 회의 내일로 미룹시다");
     expect(ppJson.used_llm).toBe(false);
+  });
+
+  it("supports per-rule relative target_path with date tokens, traversal guard, and app_scheme actions", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "digital-self-multi-output-"));
+    tempDirs.push(dataDir);
+    const vaultRoot = join(dataDir, "vault");
+    mkdirSync(vaultRoot, { recursive: true });
+    mkdirSync(join(vaultRoot, ".obsidian"), { recursive: true });
+    mkdirSync(join(vaultRoot, "Notes"), { recursive: true });
+    const inboxFile = join(vaultRoot, "01_Inbox.md");
+    writeFileSync(inboxFile, "# Inbox\n", "utf8");
+    writeFileSync(join(vaultRoot, "Notes", "ideas.md"), "# Ideas\n", "utf8");
+    writeFileSync(join(vaultRoot, ".obsidian", "app.md"), "hidden", "utf8");
+
+    const config = loadConfigFromEnv({
+      dataDir,
+      obsidianVaultRoot: vaultRoot,
+      obsidianInboxPath: inboxFile,
+      llmProvider: "none",
+    });
+    const { handler } = createApp(config);
+
+    // Vault file picker lists non-hidden .md/.txt relative paths
+    const vfRes = await handler(
+      new Request("http://localhost/api/v1/vault-files"),
+    );
+    expect(vfRes.status).toBe(200);
+    const vfJson = (await vfRes.json()) as {
+      vault_root_configured: boolean;
+      files: string[];
+    };
+    expect(vfJson.vault_root_configured).toBe(true);
+    expect(vfJson.files).toEqual(["01_Inbox.md", "Notes/ideas.md"]);
+
+    // Initially unconfigured before any PUT
+    const initialVt = (await (
+      await handler(new Request("http://localhost/api/v1/voice-triggers"))
+    ).json()) as { configured?: boolean };
+    expect(initialVt.configured).toBe(false);
+
+    // Save rules with custom target file path + app scheme + webhook
+    const putRes = await handler(
+      new Request("http://localhost/api/v1/voice-triggers", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          rules: [
+            {
+              id: "rule_daily_note",
+              name: "Daily Note",
+              voice_triggers: ["데일리"],
+              use_llm: false,
+              output_target: "append_file",
+              output_file_path: "Daily/{{YYYY-MM-DD}}.md",
+              append_line_template: "- {{HH:mm}} {{text}}",
+            },
+            {
+              id: "rule_things",
+              name: "Things Task",
+              voice_triggers: ["할일"],
+              use_llm: false,
+              output_target: "app_scheme",
+              app_url_template: "things:///add?title={{text}}",
+            },
+            {
+              id: "rule_webhook",
+              name: "Webhook",
+              voice_triggers: ["웹훅"],
+              use_llm: false,
+              output_target: "app_scheme",
+              app_url_template: "https://hooks.example.test/voice?q={{text}}",
+            },
+          ],
+        }),
+      }),
+    );
+    expect(putRes.status).toBe(200);
+    const savedVt = (await putRes.json()) as {
+      configured?: boolean;
+      rules: Array<{
+        id: string;
+        output_target: string;
+        output_file_path?: string;
+        app_url_template?: string;
+      }>;
+    };
+    expect(savedVt.configured).toBe(true);
+    expect(savedVt.rules[0].output_file_path).toBe("Daily/{{YYYY-MM-DD}}.md");
+    expect(savedVt.rules[1].output_target).toBe("app_scheme");
+    expect(savedVt.rules[1].app_url_template).toBe(
+      "things:///add?title={{text}}",
+    );
+
+    // Append to per-rule relative path with date token expansion
+    const appendRes = await handler(
+      new Request("http://localhost/api/v1/file-append", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          event_uuid: "daily-evt-1",
+          device_id: "macmini",
+          platform: "macos",
+          timestamp: 1797556000,
+          text: "데일리 노트 기록 테스트",
+          target_path: "Daily/{{YYYY-MM-DD}}.md",
+          line_template: "- {{HH:mm}} {{text}}",
+        }),
+      }),
+    );
+    expect(appendRes.status).toBe(200);
+    const appendJson = (await appendRes.json()) as {
+      appended: boolean;
+      file_name: string;
+      file_path?: string;
+    };
+    expect(appendJson.appended).toBe(true);
+    expect(appendJson.file_path).toMatch(/^Daily\/\d{4}-\d{2}-\d{2}\.md$/);
+    const writtenDaily = readFileSync(
+      join(vaultRoot, appendJson.file_path!),
+      "utf8",
+    );
+    expect(writtenDaily).toContain("데일리 노트 기록 테스트");
+
+    // Traversal outside vault root must be blocked
+    const escapeRes = await handler(
+      new Request("http://localhost/api/v1/file-append", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          event_uuid: "escape-evt-1",
+          device_id: "macmini",
+          platform: "macos",
+          text: "should fail",
+          target_path: "../outside.md",
+        }),
+      }),
+    );
+    const escapeJson = (await escapeRes.json()) as {
+      appended: boolean;
+      reason?: string;
+    };
+    expect(escapeJson.appended).toBe(false);
+    expect(escapeJson.reason).toBe("target_path_outside_vault_root");
+
+    // Custom scheme delegates rendering cleanly to client
+    const schemeRes = await handler(
+      new Request("http://localhost/api/v1/app-action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          event_uuid: "scheme-evt-1",
+          device_id: "galaxy",
+          platform: "android",
+          text: "우유 사기",
+          rule_id: "rule_things",
+        }),
+      }),
+    );
+    const schemeJson = (await schemeRes.json()) as {
+      ok: boolean;
+      executed_by: string;
+      rendered_url: string;
+    };
+    expect(schemeJson.ok).toBe(true);
+    expect(schemeJson.executed_by).toBe("client");
+    expect(schemeJson.rendered_url).toBe(
+      `things:///add?title=${encodeURIComponent("우유 사기")}`,
+    );
+
+    // Blocked dangerous schemes
+    const badSchemeRes = await handler(
+      new Request("http://localhost/api/v1/app-action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          event_uuid: "bad-scheme-1",
+          text: "test",
+          url_template: "file:///etc/passwd?x={{text}}",
+        }),
+      }),
+    );
+    const badSchemeJson = (await badSchemeRes.json()) as {
+      ok: boolean;
+      reason?: string;
+    };
+    expect(badSchemeJson.ok).toBe(false);
+    expect(badSchemeJson.reason).toBe("blocked_url_scheme:file");
+
+    // HTTP webhook executes server-side
+    const origFetch = globalThis.fetch;
+    const webhookCalls: Array<{ url: string; body: string }> = [];
+    globalThis.fetch = (async (
+      input: string | URL | Request,
+      init?: RequestInit,
+    ) => {
+      webhookCalls.push({
+        url: String(input),
+        body: typeof init?.body === "string" ? init.body : "",
+      });
+      return new Response('{"accepted":true}', { status: 202 });
+    }) as typeof fetch;
+    try {
+      const hookRes = await handler(
+        new Request("http://localhost/api/v1/app-action", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            event_uuid: "hook-evt-1",
+            device_id: "macmini",
+            platform: "macos",
+            text: "알림 전송",
+            rule_id: "rule_webhook",
+          }),
+        }),
+      );
+      const hookJson = (await hookRes.json()) as {
+        ok: boolean;
+        executed_by: string;
+        status_code?: number;
+      };
+      expect(hookJson.ok).toBe(true);
+      expect(hookJson.executed_by).toBe("server_webhook");
+      expect(hookJson.status_code).toBe(202);
+      expect(webhookCalls.length).toBe(1);
+      expect(webhookCalls[0].url).toBe(
+        `https://hooks.example.test/voice?q=${encodeURIComponent("알림 전송")}`,
+      );
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

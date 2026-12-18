@@ -33,6 +33,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
+use tauri_plugin_opener::OpenerExt;
 use tauri_specta::Event;
 
 /// How a dictation ended.
@@ -1310,6 +1311,9 @@ impl ShortcutAction for TranscribeAction {
                             let is_append_file = resolved_prompt.as_ref().is_some_and(|p| {
                                 p.output_target == PostProcessOutputTarget::AppendFile
                             });
+                            let is_app_scheme = resolved_prompt.as_ref().is_some_and(|p| {
+                                p.output_target == PostProcessOutputTarget::AppScheme
+                            });
                             let audio_duration_ms = ((sample_count as f64
                                 / crate::audio_toolkit::constants::WHISPER_SAMPLE_RATE as f64)
                                 * 1000.0)
@@ -1317,6 +1321,7 @@ impl ShortcutAction for TranscribeAction {
                             let language_code = language.as_ref().and_then(|l| l.language.clone());
                             let should_capture_digital_self = capture_only
                                 || is_append_file
+                                || is_app_scheme
                                 || current_settings.digital_self_auto_capture;
                             let raw_for_digital_self = working_text.clone();
 
@@ -1405,11 +1410,17 @@ impl ShortcutAction for TranscribeAction {
                                 None
                             };
 
-                            // When server sync is enabled and this is an inbox AppendFile capture,
+                            let vault_hint =
+                                crate::managers::digital_self_server::infer_vault_base_hint(
+                                    &current_settings.post_process_prompts,
+                                );
+
+                            // When server sync is enabled and this is an AppendFile capture,
                             // route through `/api/v1/inbox` as Single Writer first; only fall back
                             // to local `record_voice_log` + local file write if the server didn't handle it.
                             let mut server_inbox_outcome: Option<Result<Option<String>, String>> =
                                 None;
+                            let mut server_app_outcome: Option<Result<(), String>> = None;
                             let mut server_already_logged = false;
                             if !capture_only
                                 && is_append_file
@@ -1419,6 +1430,15 @@ impl ShortcutAction for TranscribeAction {
                                     let line_template = resolved_prompt
                                         .as_ref()
                                         .map(|p| p.append_line_template.clone())
+                                        .filter(|s| !s.trim().is_empty());
+                                    let target_path = resolved_prompt
+                                        .as_ref()
+                                        .map(|p| {
+                                            crate::file_output::normalize_vault_relative_path(
+                                                &p.output_file_path,
+                                                vault_hint.as_deref(),
+                                            )
+                                        })
                                         .filter(|s| !s.trim().is_empty());
                                     let event_uuid = format!(
                                         "mac-inbox-{}",
@@ -1436,6 +1456,7 @@ impl ShortcutAction for TranscribeAction {
                                             language: language_code.clone(),
                                             active_app: active_app.clone(),
                                             audio_duration_ms,
+                                            target_path,
                                             line_template,
                                         };
                                     match crate::managers::digital_self_server::send_inbox_capture(
@@ -1446,7 +1467,8 @@ impl ShortcutAction for TranscribeAction {
                                         Ok(res) => {
                                             server_already_logged = true;
                                             if res.appended {
-                                                server_inbox_outcome = Some(Ok(res.file_name));
+                                                server_inbox_outcome =
+                                                    Some(Ok(res.file_path.or(res.file_name)));
                                                 let auto_every = current_settings
                                                     .digital_self_auto_synthesize_every;
                                                 if auto_every > 0 {
@@ -1483,6 +1505,79 @@ impl ShortcutAction for TranscribeAction {
                                         }
                                     }
                                 }
+                            } else if !capture_only
+                                && is_app_scheme
+                                && !processed.final_text.trim().is_empty()
+                            {
+                                if let Some(ref prompt_cfg) = resolved_prompt {
+                                    if let Some((srv_url, srv_token, device_id)) =
+                                        dsm.server_config()
+                                    {
+                                        let event_uuid = format!(
+                                            "mac-app-{}",
+                                            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+                                        );
+                                        let req = crate::managers::digital_self_server::RemoteAppActionRequest {
+                                            event_uuid,
+                                            device_id,
+                                            device_name: Some("Handy2 Mac".to_string()),
+                                            platform: "macos".to_string(),
+                                            timestamp: chrono::Utc::now().timestamp(),
+                                            text: processed.final_text.clone(),
+                                            raw_text: Some(raw_for_digital_self.clone()),
+                                            language: language_code.clone(),
+                                            active_app: active_app.clone(),
+                                            audio_duration_ms,
+                                            rule_id: Some(prompt_cfg.id.clone()),
+                                            url_template: Some(prompt_cfg.app_url_template.clone()),
+                                        };
+                                        match crate::managers::digital_self_server::send_app_action(
+                                            &srv_url, &srv_token, req,
+                                        )
+                                        .await
+                                        {
+                                            Ok(res) => {
+                                                server_already_logged = true;
+                                                if res.executed_by == "server_webhook"
+                                                    || res.executed_by == "host_bridge"
+                                                {
+                                                    server_app_outcome = Some(if res.ok {
+                                                        Ok(())
+                                                    } else {
+                                                        Err(res.reason.unwrap_or_else(|| {
+                                                            format!(
+                                                                "Webhook HTTP {}",
+                                                                res.status_code.unwrap_or(0)
+                                                            )
+                                                        }))
+                                                    });
+                                                } else if res.ok
+                                                    && !res.rendered_url.trim().is_empty()
+                                                {
+                                                    server_app_outcome = Some(
+                                                        ah.opener()
+                                                            .open_url(
+                                                                &res.rendered_url,
+                                                                None::<&str>,
+                                                            )
+                                                            .map_err(|e| e.to_string()),
+                                                    );
+                                                } else {
+                                                    server_app_outcome =
+                                                        Some(Err(res.reason.unwrap_or_else(
+                                                            || "App action failed".to_string(),
+                                                        )));
+                                                }
+                                            }
+                                            Err(e) => {
+                                                warn!(
+                                                    "Server app-action failed, falling back locally: {}",
+                                                    e
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             if should_capture_digital_self && !server_already_logged {
@@ -1495,7 +1590,7 @@ impl ShortcutAction for TranscribeAction {
                                 };
                                 match dsm.record_voice_log(
                                     mode,
-                                    raw_for_digital_self,
+                                    raw_for_digital_self.clone(),
                                     processed.post_processed_text.clone(),
                                     language_code,
                                     active_app.clone(),
@@ -1611,13 +1706,15 @@ impl ShortcutAction for TranscribeAction {
                                     let file_path = prompt_cfg.output_file_path.clone();
                                     let line_template = prompt_cfg.append_line_template.clone();
                                     let text_to_append = processed.final_text.clone();
+                                    let vault_hint_local = vault_hint.clone();
                                     let append_res: Result<Option<String>, String> =
                                         match server_inbox_outcome {
                                             Some(Ok(file_label)) => Ok(file_label),
                                             Some(Err(_)) if !file_path.trim().is_empty() => {
                                                 match tokio::task::spawn_blocking(move || {
-                                                    crate::file_output::append_text_to_file(
+                                                    crate::file_output::append_text_to_file_with_base(
                                                         &file_path,
+                                                        vault_hint_local.as_deref(),
                                                         &line_template,
                                                         &text_to_append,
                                                     )
@@ -1635,8 +1732,9 @@ impl ShortcutAction for TranscribeAction {
                                             Some(Err(err)) => Err(err),
                                             None => {
                                                 match tokio::task::spawn_blocking(move || {
-                                                    crate::file_output::append_text_to_file(
+                                                    crate::file_output::append_text_to_file_with_base(
                                                         &file_path,
+                                                        vault_hint_local.as_deref(),
                                                         &line_template,
                                                         &text_to_append,
                                                     )
@@ -1692,6 +1790,101 @@ impl ShortcutAction for TranscribeAction {
                                                 &ah,
                                                 Notice::new(
                                                     NoticeCode::FileAppendFailed,
+                                                    NoticeSource::Dictation,
+                                                )
+                                                .with_detail(err),
+                                            );
+                                            set_tray_state(&ah, TrayIconState::Idle);
+                                            emit_transcription_complete(
+                                                &ah,
+                                                TranscriptionOutcome::Failed,
+                                                sample_count,
+                                                stop_time,
+                                            );
+                                        }
+                                    }
+                                    return;
+                                } else if prompt_cfg.output_target
+                                    == PostProcessOutputTarget::AppScheme
+                                {
+                                    if processed.final_text.trim().is_empty() {
+                                        finish_without_text(
+                                            &ah,
+                                            input_silent,
+                                            sample_count,
+                                            stop_time,
+                                        );
+                                        return;
+                                    }
+
+                                    let app_res: Result<(), String> = match server_app_outcome {
+                                        Some(res) => res,
+                                        None => {
+                                            match crate::file_output::render_app_url_template(
+                                                &prompt_cfg.app_url_template,
+                                                &processed.final_text,
+                                                &raw_for_digital_self,
+                                            ) {
+                                                Ok((rendered_url, scheme)) => {
+                                                    if scheme == "http" || scheme == "https" {
+                                                        crate::managers::digital_self_server::execute_local_http_webhook(
+                                                            &rendered_url,
+                                                            &processed.final_text,
+                                                            &raw_for_digital_self,
+                                                            &prompt_cfg.id,
+                                                            &prompt_cfg.name,
+                                                            active_app.as_deref(),
+                                                        )
+                                                        .await
+                                                        .map(|_| ())
+                                                        .map_err(|e| e.to_string())
+                                                    } else {
+                                                        ah.opener()
+                                                            .open_url(&rendered_url, None::<&str>)
+                                                            .map_err(|e| e.to_string())
+                                                    }
+                                                }
+                                                Err(e) => Err(e),
+                                            }
+                                        }
+                                    };
+
+                                    match app_res {
+                                        Ok(()) => {
+                                            debug!(
+                                                "Executed app action for prompt '{}'",
+                                                prompt_cfg.name
+                                            );
+                                            notices::clear(&ah, NoticeSource::Dictation);
+                                            if processed.post_process_failed {
+                                                notices::raise(
+                                                    &ah,
+                                                    Notice::new(
+                                                        NoticeCode::PostProcessFailed,
+                                                        NoticeSource::Dictation,
+                                                    ),
+                                                );
+                                            } else {
+                                                crate::overlay::show_overlay_saved(
+                                                    &ah,
+                                                    Some(&prompt_cfg.name),
+                                                );
+                                            }
+                                            play_feedback_sound(&ah, SoundType::Saved);
+                                            set_tray_state(&ah, TrayIconState::Idle);
+                                            emit_transcription_complete(
+                                                &ah,
+                                                TranscriptionOutcome::Typed,
+                                                sample_count,
+                                                stop_time,
+                                            );
+                                        }
+                                        Err(err) => {
+                                            error!("Failed to execute app action: {}", err);
+                                            notices::raise(
+                                                &ah,
+                                                Notice::new(
+                                                    NoticeCode::AppActionFailed,
                                                     NoticeSource::Dictation,
                                                 )
                                                 .with_detail(err),

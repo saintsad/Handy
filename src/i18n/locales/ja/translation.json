@@ -796,14 +796,19 @@
         "useLlmHint": "Turn off to pass dictionary-corrected text directly to the output target without calling an LLM.",
         "outputTargetLabel": "Output Action",
         "outputTargetPaste": "Paste at Cursor",
-        "outputTargetAppendFile": "Append to File (Inbox)",
+        "outputTargetAppendFile": "Append to File",
         "outputFilePathLabel": "Target File Path",
         "outputFilePathPlaceholder": "/path/to/Obsidian/01_Inbox.md",
         "browseFile": "Browse",
         "appendTemplateLabel": "Entry Format",
         "appendTemplatePlaceholder": "- {{YYYY-MM-DD HH:mm}} {{text}}",
         "appendTemplateHint": "Placeholders: {{YYYY-MM-DD HH:mm}}, {{date}}, {{time}}, {{text}}",
-        "voiceTriggerBadge": "Trigger: {{triggers}}"
+        "voiceTriggerBadge": "Trigger: {{triggers}}",
+        "outputTargetAppScheme": "Open App / Webhook (URL Scheme)",
+        "outputFilePathHint": "Enter a Vault-relative path (e.g. 01_Inbox.md, Daily/{{YYYY-MM-DD}}.md) for PC + Server + Android sync, or pick a local file.",
+        "appUrlTemplateLabel": "App URL Scheme or Webhook URL",
+        "appUrlTemplatePlaceholder": "things:///add?title={{text}} or https://hooks.example.com/...",
+        "appUrlTemplateHint": "Placeholders (URL-encoded): {{text}}, {{raw_text}}, {{YYYY-MM-DD}}, {{HH:mm}}. http(s) URLs are called as server webhooks when connected."
       },
       "context": {
         "title": "Adaptive Context",
@@ -1262,7 +1267,9 @@
     "fileTranscriptionFailedTitle": "ファイルの文字起こしに失敗しました",
     "transcriptionFailedTitle": "文字起こしに失敗しました",
     "fileAppendFailedTitle": "Failed to Save to File",
-    "fileAppendFailed": "Could not append the transcript to the target file. Check the file path in Post Process settings."
+    "fileAppendFailed": "Could not append the transcript to the target file. Check the file path in Post Process settings.",
+    "appActionFailedTitle": "App Action Failed",
+    "appActionFailed": "Could not execute the app URL scheme or webhook. Check the URL template in Post Process settings."
   },
   "notices": {
     "errorOne": "エラー {{n}} 件",

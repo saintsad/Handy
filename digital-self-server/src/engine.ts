@@ -3,9 +3,11 @@ import { writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { DigitalSelfStore } from "./db";
 import {
-  appendToObsidianInbox,
+  appendToTargetFile,
   DEFAULT_APPEND_TEMPLATE,
   formatTimeParts,
+  renderUrlTemplate,
+  resolveSafeTargetFilePath,
 } from "./inbox";
 import { LlmGateway, type LlmChatMessage } from "./llm";
 import { applyPersonaPatch, formatPersonaForPatchPrompt } from "./personaPatch";
@@ -13,6 +15,8 @@ import type {
   AnalyzeCorrectionsResult,
   AnalyzedCandidateItem,
   AnalyzedLogResult,
+  AppActionInput,
+  AppActionResult,
   AskResult,
   BatchIngestResult,
   CandidateCategory,
@@ -891,26 +895,39 @@ export class DigitalSelfEngine {
     ]);
 
     const duplicate = !ingest.inserted_uuids.includes(eventUuid);
-    const inboxPath = config.obsidianInboxPath.trim();
+    const resolvedTarget = resolveSafeTargetFilePath(
+      config.obsidianVaultRoot,
+      config.obsidianInboxPath,
+      input.target_path,
+      input.timestamp,
+    );
     if (duplicate) {
       return {
         ok: true,
         duplicate: true,
         appended: false,
-        file_name: inboxPath ? basename(inboxPath) : null,
+        file_name:
+          "error" in resolvedTarget
+            ? config.obsidianInboxPath
+              ? basename(config.obsidianInboxPath)
+              : null
+            : basename(resolvedTarget.resolvedPath),
+        file_path:
+          "error" in resolvedTarget ? null : resolvedTarget.relativePath,
         entry_line: null,
         reason: "duplicate_event_uuid",
       };
     }
 
-    if (!inboxPath) {
+    if ("error" in resolvedTarget) {
       return {
         ok: true,
         duplicate: false,
         appended: false,
         file_name: null,
+        file_path: null,
         entry_line: null,
-        reason: "inbox_path_not_configured",
+        reason: resolvedTarget.error,
       };
     }
 
@@ -919,8 +936,8 @@ export class DigitalSelfEngine {
       config.obsidianInboxTemplate ||
       DEFAULT_APPEND_TEMPLATE;
 
-    const written = await appendToObsidianInbox(
-      inboxPath,
+    const written = await appendToTargetFile(
+      resolvedTarget.resolvedPath,
       template,
       cleanText,
       input.timestamp,
@@ -931,7 +948,146 @@ export class DigitalSelfEngine {
       duplicate: false,
       appended: true,
       file_name: written.fileName,
+      file_path: resolvedTarget.relativePath,
       entry_line: written.entryLine,
+    };
+  }
+
+  public async executeAppAction(
+    input: AppActionInput,
+    config: ServerConfig,
+  ): Promise<AppActionResult> {
+    const cleanText = input.text.trim();
+    if (!cleanText) {
+      throw new Error("'text' is required for app action.");
+    }
+    const eventUuid = input.event_uuid?.trim() || randomUUID();
+    const rawText = input.raw_text?.trim() || cleanText;
+    const processedText = rawText !== cleanText ? cleanText : null;
+
+    const ingest = this.ingestLogsBatch([
+      {
+        event_uuid: eventUuid,
+        device_id: input.device_id?.trim() || "unknown-device",
+        device_name: input.device_name ?? null,
+        platform: input.platform ?? "web",
+        timestamp: input.timestamp,
+        mode: "post_process",
+        raw_text: rawText,
+        processed_text: processedText,
+        language: input.language ?? "ko",
+        active_app: input.active_app ?? null,
+        audio_duration_ms: input.audio_duration_ms ?? 0,
+      },
+    ]);
+
+    const duplicate = !ingest.inserted_uuids.includes(eventUuid);
+    const triggerConfig = this.store.getVoiceTriggerConfig();
+    const matchedRule = input.rule_id
+      ? (triggerConfig.rules.find((r) => r.id === input.rule_id) ?? null)
+      : null;
+    const urlTemplate = (
+      input.url_template ??
+      matchedRule?.app_url_template ??
+      ""
+    ).trim();
+
+    const rendered = renderUrlTemplate(
+      urlTemplate,
+      cleanText,
+      rawText,
+      input.timestamp,
+    );
+    if ("error" in rendered) {
+      return {
+        ok: false,
+        duplicate,
+        executed_by: "none",
+        rendered_url: "",
+        reason: rendered.error,
+      };
+    }
+
+    if (duplicate) {
+      return {
+        ok: true,
+        duplicate: true,
+        executed_by: "none",
+        rendered_url: rendered.url,
+        reason: "duplicate_event_uuid",
+      };
+    }
+
+    if (rendered.scheme === "http" || rendered.scheme === "https") {
+      try {
+        const res = await fetch(rendered.url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            event_uuid: eventUuid,
+            text: cleanText,
+            raw_text: rawText,
+            rendered_url: rendered.url,
+            rule_id: input.rule_id ?? matchedRule?.id ?? null,
+            rule_name: matchedRule?.name ?? null,
+            device_id: input.device_id ?? "unknown-device",
+            platform: input.platform ?? "web",
+            active_app: input.active_app ?? null,
+            timestamp: input.timestamp ?? Math.floor(Date.now() / 1000),
+          }),
+          signal: AbortSignal.timeout(10_000),
+        });
+        return {
+          ok: res.ok,
+          duplicate: false,
+          executed_by: "server_webhook",
+          rendered_url: rendered.url,
+          status_code: res.status,
+          reason: res.ok ? undefined : `webhook_http_${res.status}`,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          duplicate: false,
+          executed_by: "server_webhook",
+          rendered_url: rendered.url,
+          reason: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+
+    const bridgeUrl = config.hostAppBridgeUrl.trim();
+    if (bridgeUrl) {
+      try {
+        const res = await fetch(bridgeUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            url: rendered.url,
+            text: cleanText,
+            rule_id: input.rule_id ?? matchedRule?.id ?? null,
+          }),
+          signal: AbortSignal.timeout(6_000),
+        });
+        if (res.ok) {
+          return {
+            ok: true,
+            duplicate: false,
+            executed_by: "host_bridge",
+            rendered_url: rendered.url,
+            status_code: res.status,
+          };
+        }
+      } catch {
+        // Fall through to client execution when host bridge isn't reachable.
+      }
+    }
+
+    return {
+      ok: true,
+      duplicate: false,
+      executed_by: "client",
+      rendered_url: rendered.url,
     };
   }
 
@@ -1020,9 +1176,7 @@ export class DigitalSelfEngine {
       disableThinking: true,
     });
 
-    const rawOut = res?.text
-      ?.replace(/<think>[\s\S]*?<\/think>/gi, "")
-      .trim();
+    const rawOut = res?.text?.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
 
     return {
       processed_text: rawOut && rawOut.length > 0 ? rawOut : cleanText,

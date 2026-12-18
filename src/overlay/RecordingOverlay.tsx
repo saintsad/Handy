@@ -362,12 +362,7 @@ const RecordingOverlay: React.FC = () => {
   );
 
   const savedGlyph = (
-    <svg
-      className="nglyph"
-      viewBox="0 0 16 16"
-      fill="none"
-      aria-hidden="true"
-    >
+    <svg className="nglyph" viewBox="0 0 16 16" fill="none" aria-hidden="true">
       <circle cx="8" cy="8" r="6.5" stroke="currentColor" strokeWidth="1.4" />
       <path
         d="M5.2 8.2 L7.1 10.1 L10.9 6.1"

@@ -1,8 +1,13 @@
 package com.saintsad.handymobile.ime
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.inputmethodservice.InputMethodService
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -359,7 +364,8 @@ class HandyVoiceImeService : InputMethodService() {
                         cleanedText = finalText,
                         activeApp = activePkg,
                         audioDurationMs = durationMs,
-                        lineTemplate = rule.appendLineTemplate
+                        lineTemplate = rule.appendLineTemplate,
+                        targetPath = rule.outputFilePath.takeIf { it.isNotBlank() }
                     )
                     refreshQueueLabel()
 
@@ -378,10 +384,93 @@ class HandyVoiceImeService : InputMethodService() {
                             HapticFeedbackConstants.KEYBOARD_TAP
                         }
                     )
+                    val targetLabel = rule.outputFilePath.ifBlank { "인박스" }
                     txtStatus?.text = if (syncedNow) {
-                        "✓ 인박스에 저장됨: $finalText"
+                        "✓ 파일 저장됨 ($targetLabel): $finalText"
                     } else {
-                        "⏳ 오프라인 인박스 대기열에 저장됨: $finalText"
+                        "⏳ 오프라인 파일 대기열 ($targetLabel): $finalText"
+                    }
+                }
+                return
+            }
+
+            if (rule.outputTarget == "app_scheme") {
+                txtStatus?.text = "앱 실행 중 (${rule.name})..."
+                serviceScope.launch {
+                    val finalText = if (rule.useLlm) {
+                        runCatching {
+                            DigitalSelfApiClient.postProcessText(
+                                serverUrl = prefs.serverUrl,
+                                token = prefs.apiToken,
+                                text = targetText,
+                                ruleId = rule.id,
+                                prompt = rule.prompt,
+                                activeApp = activePkg
+                            ).processedText
+                        }.getOrDefault(targetText)
+                    } else {
+                        targetText
+                    }
+
+                    val actionRes = runCatching {
+                        DigitalSelfApiClient.executeAppAction(
+                            serverUrl = prefs.serverUrl,
+                            token = prefs.apiToken,
+                            deviceId = prefs.deviceId,
+                            text = finalText,
+                            rawText = correctedText,
+                            ruleId = rule.id,
+                            urlTemplate = rule.appUrlTemplate,
+                            activeApp = activePkg,
+                            audioDurationMs = durationMs
+                        )
+                    }.getOrNull()
+
+                    if (actionRes == null) {
+                        db.insertLog(
+                            deviceId = prefs.deviceId,
+                            mode = "post_process",
+                            rawText = correctedText,
+                            activeApp = activePkg,
+                            audioDurationMs = durationMs,
+                            editedText = if (finalText != correctedText) finalText else null
+                        )
+                        refreshQueueLabel()
+                    }
+
+                    val renderedUrl = actionRes?.renderedUrl?.takeIf { it.isNotBlank() }
+                        ?: renderAppUrlLocally(rule.appUrlTemplate, finalText, correctedText)
+
+                    if (actionRes != null && (actionRes.executedBy == "server_webhook" || actionRes.executedBy == "host_bridge")) {
+                        btnSpeak?.performHapticFeedback(
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                HapticFeedbackConstants.CONFIRM
+                            } else {
+                                HapticFeedbackConstants.KEYBOARD_TAP
+                            }
+                        )
+                        txtStatus?.text = if (actionRes.ok) {
+                            "✓ 서버 앱/웹훅 실행 (${rule.name}): $finalText"
+                        } else {
+                            "⚠ 웹훅 오류 (${actionRes.reason ?: actionRes.statusCode}): $finalText"
+                        }
+                        return@launch
+                    }
+
+                    val launched = renderedUrl?.let { openAppSchemeSafely(it) } ?: false
+                    if (launched) {
+                        btnSpeak?.performHapticFeedback(
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                HapticFeedbackConstants.CONFIRM
+                            } else {
+                                HapticFeedbackConstants.KEYBOARD_TAP
+                            }
+                        )
+                        txtStatus?.text = "✓ 앱 실행 (${rule.name}): $finalText"
+                    } else {
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("Handy", finalText))
+                        txtStatus?.text = "⚠ 앱 실행 불가 — 클립보드에 복사됨: $finalText"
                     }
                 }
                 return
@@ -473,6 +562,40 @@ class HandyVoiceImeService : InputMethodService() {
             return variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD
         }
         return false
+    }
+
+    private fun renderAppUrlLocally(template: String, text: String, rawText: String): String? {
+        val cleanTemplate = template.trim()
+        if (cleanTemplate.isEmpty()) return null
+        val scheme = cleanTemplate.substringBefore(':', "").lowercase()
+        if (scheme.isEmpty() || scheme in setOf("file", "javascript", "data", "vbscript")) {
+            return null
+        }
+        val enc = { v: String -> Uri.encode(v.trim()) }
+        var out = cleanTemplate
+            .replace("{{text}}", enc(text))
+            .replace("\${output}", enc(text))
+            .replace("{{raw_text}}", enc(rawText))
+        if (!cleanTemplate.contains("{{text}}") && !cleanTemplate.contains("\${output}") &&
+            !cleanTemplate.startsWith("http://") && !cleanTemplate.startsWith("https://") &&
+            text.isNotBlank()
+        ) {
+            val sep = if (out.contains("?")) "&text=" else "?text="
+            out = "$out$sep${enc(text)}"
+        }
+        return out
+    }
+
+    private fun openAppSchemeSafely(url: String): Boolean {
+        val scheme = Uri.parse(url).scheme?.lowercase() ?: return false
+        if (scheme in setOf("file", "javascript", "data", "vbscript")) return false
+        return runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            true
+        }.getOrDefault(false)
     }
 
     private fun switchBackToPreviousIme() {

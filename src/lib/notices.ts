@@ -62,6 +62,10 @@ const NOTICE_DISPLAY: Record<NoticeCode, NoticeDisplay> = {
     title: "errors.fileAppendFailedTitle",
     explanation: (t) => t("errors.fileAppendFailed"),
   },
+  AppActionFailed: {
+    title: "errors.appActionFailedTitle",
+    explanation: (t) => t("errors.appActionFailed"),
+  },
 };
 
 export const noticeDisplay = (code: NoticeCode) => NOTICE_DISPLAY[code];

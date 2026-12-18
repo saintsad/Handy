@@ -3,6 +3,7 @@ use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use specta::Type;
 use std::time::Duration;
+use tauri::Emitter;
 
 use crate::managers::dictionary::{
     AnalyzeCorrectionsSummary, CandidateCategory, CandidateConfidence, CandidateStatus,
@@ -635,8 +636,12 @@ pub struct ServerVoiceTriggerRule {
     pub use_llm: bool,
     #[serde(default)]
     pub output_target: crate::settings::PostProcessOutputTarget,
+    #[serde(default)]
+    pub output_file_path: String,
     #[serde(default = "crate::settings::default_append_line_template")]
     pub append_line_template: String,
+    #[serde(default)]
+    pub app_url_template: String,
 }
 
 fn default_server_use_llm() -> bool {
@@ -649,6 +654,8 @@ pub struct ServerVoiceTriggerConfig {
     pub version: i64,
     #[serde(default)]
     pub updated_at: i64,
+    #[serde(default)]
+    pub configured: bool,
     #[serde(default = "default_server_use_llm")]
     pub enabled: bool,
     #[serde(default)]
@@ -673,6 +680,8 @@ pub struct RemoteInboxCapture {
     pub language: Option<String>,
     pub active_app: Option<String>,
     pub audio_duration_ms: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_path: Option<String>,
     pub line_template: Option<String>,
 }
 
@@ -682,7 +691,40 @@ pub struct ServerInboxCaptureResult {
     pub duplicate: bool,
     pub appended: bool,
     pub file_name: Option<String>,
+    #[serde(default)]
+    pub file_path: Option<String>,
     pub entry_line: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RemoteAppActionRequest {
+    pub event_uuid: String,
+    pub device_id: String,
+    pub device_name: Option<String>,
+    pub platform: String,
+    pub timestamp: i64,
+    pub text: String,
+    pub raw_text: Option<String>,
+    pub language: Option<String>,
+    pub active_app: Option<String>,
+    pub audio_duration_ms: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url_template: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct ServerAppActionResult {
+    pub ok: bool,
+    pub duplicate: bool,
+    pub executed_by: String,
+    #[serde(default)]
+    pub rendered_url: String,
+    #[serde(default)]
+    pub status_code: Option<i64>,
+    #[serde(default)]
     pub reason: Option<String>,
 }
 
@@ -735,7 +777,81 @@ pub async fn send_inbox_capture(
     decode_json(res).await
 }
 
+pub async fn send_app_action(
+    url: &str,
+    token: &str,
+    item: RemoteAppActionRequest,
+) -> Result<ServerAppActionResult> {
+    let base = normalize_base_url(url)?;
+    let client = build_client(15)?;
+    let res = apply_auth(client.post(format!("{}/api/v1/app-action", base)), token)
+        .json(&item)
+        .send()
+        .await
+        .map_err(|e| anyhow!("Failed to send app action to server: {}", e))?;
+    decode_json(res).await
+}
+
+pub async fn execute_local_http_webhook(
+    rendered_url: &str,
+    text: &str,
+    raw_text: &str,
+    rule_id: &str,
+    rule_name: &str,
+    active_app: Option<&str>,
+) -> Result<u16> {
+    let client = build_client(10)?;
+    let res = client
+        .post(rendered_url)
+        .json(&serde_json::json!({
+            "text": text,
+            "raw_text": raw_text,
+            "rendered_url": rendered_url,
+            "rule_id": rule_id,
+            "rule_name": rule_name,
+            "platform": std::env::consts::OS,
+            "active_app": active_app,
+            "timestamp": chrono::Utc::now().timestamp(),
+        }))
+        .send()
+        .await
+        .map_err(|e| anyhow!("Webhook request failed: {}", e))?;
+    let status = res.status().as_u16();
+    if !res.status().is_success() {
+        return Err(anyhow!("Webhook returned HTTP {}", status));
+    }
+    Ok(status)
+}
+
+pub fn infer_vault_base_hint(prompts: &[crate::settings::LLMPrompt]) -> Option<std::path::PathBuf> {
+    if let Some(inbox) = prompts
+        .iter()
+        .find(|p| p.id == "default_inbox_capture" && !p.output_file_path.trim().is_empty())
+    {
+        let p = crate::file_output::expand_user_path(&inbox.output_file_path);
+        if p.is_absolute() {
+            if let Some(parent) = p.parent() {
+                return Some(parent.to_path_buf());
+            }
+        }
+    }
+    for item in prompts {
+        if item.output_target == crate::settings::PostProcessOutputTarget::AppendFile
+            && !item.output_file_path.trim().is_empty()
+        {
+            let p = crate::file_output::expand_user_path(&item.output_file_path);
+            if p.is_absolute() {
+                if let Some(parent) = p.parent() {
+                    return Some(parent.to_path_buf());
+                }
+            }
+        }
+    }
+    None
+}
+
 fn rules_from_prompts(prompts: &[crate::settings::LLMPrompt]) -> Vec<ServerVoiceTriggerRule> {
+    let vault_hint = infer_vault_base_hint(prompts);
     prompts
         .iter()
         .map(|p| ServerVoiceTriggerRule {
@@ -745,9 +861,102 @@ fn rules_from_prompts(prompts: &[crate::settings::LLMPrompt]) -> Vec<ServerVoice
             voice_triggers: p.voice_triggers.clone(),
             use_llm: p.use_llm,
             output_target: p.output_target,
+            output_file_path: crate::file_output::normalize_vault_relative_path(
+                &p.output_file_path,
+                vault_hint.as_deref(),
+            ),
             append_line_template: p.append_line_template.clone(),
+            app_url_template: p.app_url_template.clone(),
         })
         .collect()
+}
+
+/// Reconciles server trigger settings (`enabled`, `wake_words`, `rules` order,
+/// additions, edits, and deletions) into `next`, returning `true` if modified.
+pub fn apply_server_voice_trigger_config(
+    next: &mut crate::settings::AppSettings,
+    cfg: ServerVoiceTriggerConfig,
+) -> bool {
+    if !cfg.configured {
+        return false;
+    }
+
+    let vault_hint = infer_vault_base_hint(&next.post_process_prompts);
+    let mut changed = false;
+
+    if next.voice_trigger_enabled != cfg.enabled {
+        next.voice_trigger_enabled = cfg.enabled;
+        changed = true;
+    }
+    if next.voice_trigger_wake_words != cfg.wake_words {
+        next.voice_trigger_wake_words = cfg.wake_words;
+        changed = true;
+    }
+
+    let reconciled: Vec<crate::settings::LLMPrompt> = cfg
+        .rules
+        .into_iter()
+        .map(|rule| {
+            let trimmed_srv_path = rule.output_file_path.trim().to_string();
+            let resolved_file_path = if let Some(existing) =
+                next.post_process_prompts.iter().find(|p| p.id == rule.id)
+            {
+                let existing_rel = crate::file_output::normalize_vault_relative_path(
+                    &existing.output_file_path,
+                    vault_hint.as_deref(),
+                );
+                let matches_local_vault_file =
+                    !trimmed_srv_path.is_empty() && existing_rel == trimmed_srv_path;
+                if matches_local_vault_file {
+                    existing.output_file_path.clone()
+                } else {
+                    trimmed_srv_path
+                }
+            } else {
+                trimmed_srv_path
+            };
+
+            crate::settings::LLMPrompt {
+                id: rule.id,
+                name: rule.name,
+                prompt: rule.prompt,
+                voice_triggers: rule.voice_triggers,
+                use_llm: rule.use_llm,
+                output_target: rule.output_target,
+                output_file_path: resolved_file_path,
+                append_line_template: rule.append_line_template,
+                app_url_template: rule.app_url_template,
+            }
+        })
+        .collect();
+
+    if reconciled != next.post_process_prompts {
+        next.post_process_prompts = reconciled;
+        changed = true;
+    }
+
+    let valid_ids: std::collections::HashSet<String> = next
+        .post_process_prompts
+        .iter()
+        .map(|p| p.id.clone())
+        .collect();
+    if next
+        .post_process_selected_prompt_id
+        .as_ref()
+        .is_some_and(|id| !valid_ids.contains(id))
+    {
+        next.post_process_selected_prompt_id =
+            next.post_process_prompts.first().map(|p| p.id.clone());
+        changed = true;
+    }
+    let before_slots = next.post_process_slot_prompts.len();
+    next.post_process_slot_prompts
+        .retain(|_, prompt_id| valid_ids.contains(prompt_id));
+    if next.post_process_slot_prompts.len() != before_slots {
+        changed = true;
+    }
+
+    changed
 }
 
 pub async fn sync_voice_triggers_from_server(app: &tauri::AppHandle) -> Result<()> {
@@ -764,53 +973,51 @@ pub async fn sync_voice_triggers_from_server(app: &tauri::AppHandle) -> Result<(
     let mut next = crate::settings::get_settings(app);
     let mut changed = false;
 
-    if next.voice_trigger_enabled != cfg.enabled {
-        next.voice_trigger_enabled = cfg.enabled;
-        changed = true;
-    }
-    if next.voice_trigger_wake_words != cfg.wake_words {
-        next.voice_trigger_wake_words = cfg.wake_words;
-        changed = true;
-    }
-
-    for rule in cfg.rules {
-        if let Some(existing) = next
-            .post_process_prompts
-            .iter_mut()
-            .find(|p| p.id == rule.id)
-        {
-            if existing.name != rule.name
-                || existing.prompt != rule.prompt
-                || existing.voice_triggers != rule.voice_triggers
-                || existing.use_llm != rule.use_llm
-                || existing.output_target != rule.output_target
-                || existing.append_line_template != rule.append_line_template
-            {
-                existing.name = rule.name;
-                existing.prompt = rule.prompt;
-                existing.voice_triggers = rule.voice_triggers;
-                existing.use_llm = rule.use_llm;
-                existing.output_target = rule.output_target;
-                existing.append_line_template = rule.append_line_template;
+    // If the server DB has never been configured yet, seed it with Mac's existing
+    // prompts/rules (adding any missing server defaults first) instead of losing
+    // custom Mac rules or overwriting Mac prompts with server defaults.
+    if !cfg.configured {
+        for rule in cfg.rules {
+            if !next.post_process_prompts.iter().any(|p| p.id == rule.id) {
+                next.post_process_prompts.push(crate::settings::LLMPrompt {
+                    id: rule.id,
+                    name: rule.name,
+                    prompt: rule.prompt,
+                    voice_triggers: rule.voice_triggers,
+                    use_llm: rule.use_llm,
+                    output_target: rule.output_target,
+                    output_file_path: rule.output_file_path,
+                    append_line_template: rule.append_line_template,
+                    app_url_template: rule.app_url_template,
+                });
                 changed = true;
             }
-        } else {
-            next.post_process_prompts.push(crate::settings::LLMPrompt {
-                id: rule.id,
-                name: rule.name,
-                prompt: rule.prompt,
-                voice_triggers: rule.voice_triggers,
-                use_llm: rule.use_llm,
-                output_target: rule.output_target,
-                output_file_path: String::new(),
-                append_line_template: rule.append_line_template,
-            });
-            changed = true;
         }
+        if changed {
+            crate::settings::write_settings(app, next.clone());
+            let _ = app.emit(
+                "settings-changed",
+                serde_json::json!({ "setting": "post_process_prompts" }),
+            );
+        }
+        let push_rules = rules_from_prompts(&next.post_process_prompts);
+        let _ = update_voice_trigger_config(
+            &next.digital_self_server_url,
+            &next.digital_self_server_token,
+            next.voice_trigger_enabled,
+            &next.voice_trigger_wake_words,
+            &push_rules,
+        )
+        .await;
+        return Ok(());
     }
 
-    if changed {
+    if apply_server_voice_trigger_config(&mut next, cfg) {
         crate::settings::write_settings(app, next);
+        let _ = app.emit(
+            "settings-changed",
+            serde_json::json!({ "setting": "post_process_prompts" }),
+        );
     }
     Ok(())
 }
@@ -833,4 +1040,105 @@ pub fn spawn_push_voice_triggers(app: &tauri::AppHandle) {
             log::debug!("Background voice trigger push to server skipped: {}", e);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::{
+        default_append_line_template, get_default_settings, LLMPrompt, PostProcessOutputTarget,
+    };
+
+    fn make_srv_rule(
+        id: &str,
+        target: PostProcessOutputTarget,
+        path: &str,
+    ) -> ServerVoiceTriggerRule {
+        ServerVoiceTriggerRule {
+            id: id.to_string(),
+            name: id.to_string(),
+            prompt: String::new(),
+            voice_triggers: vec![id.to_string()],
+            use_llm: false,
+            output_target: target,
+            output_file_path: path.to_string(),
+            append_line_template: default_append_line_template(),
+            app_url_template: String::new(),
+        }
+    }
+
+    #[test]
+    fn reconciles_server_deletions_ordering_and_preserves_vault_abs_path() {
+        let mut settings = get_default_settings();
+        settings.post_process_prompts = vec![
+            LLMPrompt {
+                id: "default_inbox_capture".to_string(),
+                name: "Inbox Save".to_string(),
+                prompt: String::new(),
+                voice_triggers: vec!["인박스".to_string()],
+                use_llm: false,
+                output_target: PostProcessOutputTarget::AppendFile,
+                output_file_path: "/tmp/Vault/01_Inbox.md".to_string(),
+                append_line_template: default_append_line_template(),
+                app_url_template: String::new(),
+            },
+            LLMPrompt {
+                id: "deleted_rule".to_string(),
+                name: "Deleted".to_string(),
+                prompt: "p".to_string(),
+                voice_triggers: vec!["삭제될규칙".to_string()],
+                use_llm: true,
+                output_target: PostProcessOutputTarget::Paste,
+                output_file_path: String::new(),
+                append_line_template: default_append_line_template(),
+                app_url_template: String::new(),
+            },
+        ];
+        settings.post_process_selected_prompt_id = Some("deleted_rule".to_string());
+        settings.post_process_slot_prompts.insert(
+            "transcribe_with_post_process_2".to_string(),
+            "deleted_rule".to_string(),
+        );
+
+        let srv_cfg = ServerVoiceTriggerConfig {
+            version: 1,
+            updated_at: 100,
+            configured: true,
+            enabled: true,
+            wake_words: vec!["자비스".to_string()],
+            rules: vec![
+                make_srv_rule(
+                    "daily_rule",
+                    PostProcessOutputTarget::AppendFile,
+                    "Daily/{{YYYY-MM-DD}}.md",
+                ),
+                make_srv_rule(
+                    "default_inbox_capture",
+                    PostProcessOutputTarget::AppendFile,
+                    "01_Inbox.md",
+                ),
+            ],
+        };
+
+        assert!(apply_server_voice_trigger_config(&mut settings, srv_cfg));
+        assert_eq!(settings.post_process_prompts.len(), 2);
+        assert_eq!(settings.post_process_prompts[0].id, "daily_rule");
+        assert_eq!(
+            settings.post_process_prompts[0].output_file_path,
+            "Daily/{{YYYY-MM-DD}}.md"
+        );
+        assert_eq!(settings.post_process_prompts[1].id, "default_inbox_capture");
+        // Local absolute vault path is preserved when relative path matches.
+        assert_eq!(
+            settings.post_process_prompts[1].output_file_path,
+            "/tmp/Vault/01_Inbox.md"
+        );
+        assert_eq!(
+            settings.post_process_selected_prompt_id.as_deref(),
+            Some("daily_rule")
+        );
+        assert!(!settings
+            .post_process_slot_prompts
+            .contains_key("transcribe_with_post_process_2"));
+    }
 }

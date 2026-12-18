@@ -52,6 +52,7 @@ pub enum NoticeCode {
     FileTranscriptionFailed,
     FilePostProcessFailed,
     FileAppendFailed,
+    AppActionFailed,
 }
 
 impl NoticeCode {
@@ -67,7 +68,8 @@ impl NoticeCode {
             | Self::ModelLoadFailed
             | Self::NoModelSelected
             | Self::FileTranscriptionFailed
-            | Self::FileAppendFailed => NoticeLevel::Error,
+            | Self::FileAppendFailed
+            | Self::AppActionFailed => NoticeLevel::Error,
             Self::PostProcessFailed | Self::FilePostProcessFailed => NoticeLevel::Warning,
         }
     }
@@ -88,6 +90,7 @@ impl NoticeCode {
             Self::FileTranscriptionFailed => &strings.file_transcription_failed_title,
             Self::FilePostProcessFailed => &strings.file_post_process_failed_title,
             Self::FileAppendFailed => &strings.file_append_failed_title,
+            Self::AppActionFailed => &strings.app_action_failed_title,
         }
     }
 }

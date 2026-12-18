@@ -3,6 +3,7 @@ package com.saintsad.handymobile.ui
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -69,6 +70,7 @@ import com.saintsad.handymobile.data.CorrectionDictionary
 import com.saintsad.handymobile.data.LocalVoiceDb
 import com.saintsad.handymobile.data.LocalVoiceLog
 import com.saintsad.handymobile.data.PrefsStore
+import com.saintsad.handymobile.data.VoiceTriggerParser
 import com.saintsad.handymobile.network.DigitalSelfApiClient
 import com.saintsad.handymobile.speech.JarvisTtsHelper
 import com.saintsad.handymobile.speech.SpeechCaptureHelper
@@ -774,11 +776,15 @@ private fun SettingsTab(
     var dictRuleCount by remember {
         mutableStateOf(CorrectionDictionary.parseRules(prefs.cachedDictionaryJson).size)
     }
+    var triggerRuleCount by remember {
+        mutableStateOf(VoiceTriggerParser.parseConfigJson(prefs.cachedVoiceTriggerConfigJson).rules.size)
+    }
     var testField by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
         cachedPersona = prefs.cachedPersonaMarkdown
         dictRuleCount = CorrectionDictionary.parseRules(prefs.cachedDictionaryJson).size
+        triggerRuleCount = VoiceTriggerParser.parseConfigJson(prefs.cachedVoiceTriggerConfigJson).rules.size
     }
 
     Column(
@@ -980,6 +986,42 @@ private fun SettingsTab(
                     }
                 ) {
                     Text("서버 교정 사전 동기화 (현재 ${dictRuleCount}개 규칙)")
+                }
+
+                OutlinedButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        prefs.serverUrl = urlDraft
+                        prefs.apiToken = tokenDraft
+                        scope.launch {
+                            runCatching {
+                                SyncCoordinator.syncVoiceTriggers(context, force = true)
+                            }.onSuccess { count ->
+                                triggerRuleCount = count
+                                statusMsg = "음성 트리거 동기화 완료 (${count}개 규칙)"
+                            }.onFailure { err ->
+                                statusMsg = "음성 트리거 동기화 실패: ${err.message}"
+                            }
+                        }
+                    }
+                ) {
+                    Text("음성 트리거 동기화 (현재 ${triggerRuleCount}개 규칙)")
+                }
+
+                OutlinedButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        prefs.serverUrl = urlDraft
+                        prefs.apiToken = tokenDraft
+                        val targetUrl = prefs.serverUrl.trim().trimEnd('/')
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
+                        }.onFailure { err ->
+                            statusMsg = "웹 콘솔 열기 실패: ${err.message}"
+                        }
+                    }
+                ) {
+                    Text("서버 웹 콘솔 열기 (트리거·프롬프트 편집)")
                 }
 
                 OutlinedButton(

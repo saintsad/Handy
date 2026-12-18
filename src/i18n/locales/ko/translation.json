@@ -807,14 +807,19 @@
         "useLlmHint": "끄면 LLM 호출 없이 교정 사전이 적용된 원문을 바로 출력 대상으로 보냅니다.",
         "outputTargetLabel": "출력 방식",
         "outputTargetPaste": "커서 위치에 붙여넣기",
-        "outputTargetAppendFile": "파일 끝에 추가 (인박스 저장)",
+        "outputTargetAppendFile": "파일에 추가 (지정 파일)",
         "outputFilePathLabel": "저장할 파일 경로",
-        "outputFilePathPlaceholder": "/경로/Obsidian/01_Inbox.md",
+        "outputFilePathPlaceholder": "01_Inbox.md 또는 Daily/{{YYYY-MM-DD}}.md",
         "browseFile": "찾아보기",
         "appendTemplateLabel": "기록 줄 포맷",
         "appendTemplatePlaceholder": "- {{YYYY-MM-DD HH:mm}} {{text}}",
         "appendTemplateHint": "사용 가능 변수: {{YYYY-MM-DD HH:mm}}, {{date}}, {{time}}, {{text}}",
-        "voiceTriggerBadge": "트리거: {{triggers}}"
+        "voiceTriggerBadge": "트리거: {{triggers}}",
+        "outputTargetAppScheme": "앱 실행 / 웹훅 (URL 스킴)",
+        "outputFilePathHint": "서버·모바일 동기화 시 Vault 기준 상대 경로(예: 01_Inbox.md, Daily/{{YYYY-MM-DD}}.md)를 입력하거나 로컬 파일을 선택하세요.",
+        "appUrlTemplateLabel": "앱 URL 스킴 또는 웹훅 URL",
+        "appUrlTemplatePlaceholder": "things:///add?title={{text}} 또는 https://hooks.example.com/...",
+        "appUrlTemplateHint": "자동 URL 인코딩 변수: {{text}}, {{raw_text}}, {{YYYY-MM-DD}}, {{HH:mm}}. http(s) 주소는 서버 연동 시 서버 웹훅으로 실행됩니다."
       },
       "voiceTriggers": {
         "title": "음성 트리거",
@@ -1262,7 +1267,9 @@
     "fileAppendFailedTitle": "파일 저장 실패",
     "fileAppendFailed": "지정한 파일에 내용을 저장하지 못했습니다. 후처리 설정의 파일 경로를 확인해 주세요.",
     "fileTranscriptionFailedTitle": "파일 음성 인식 실패",
-    "transcriptionFailedTitle": "음성 인식 실패"
+    "transcriptionFailedTitle": "음성 인식 실패",
+    "appActionFailedTitle": "앱/웹훅 실행 실패",
+    "appActionFailed": "앱 URL 스킴 또는 웹훅을 실행하지 못했습니다. 후처리 설정의 URL 템플릿을 확인해 주세요."
   },
   "notices": {
     "errorOne": "오류 {{n}}개",

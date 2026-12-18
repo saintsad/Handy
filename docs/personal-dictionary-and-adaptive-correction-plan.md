@@ -5,6 +5,7 @@
 `handy2` currently relies on local speech-to-text (STT) models via `transcribe-cpp` (Whisper, Parakeet, Moonshine, SenseVoice, etc.), optional `custom_words` hints, LLM post-processing, and `DigitalSelfManager`. However, without changing or fine-tuning the underlying STT model, recurring misrecognitions (especially in Korean/mixed Korean-English speech) and domain-specific terms/translations need a structured, self-improving correction pipeline.
 
 ### Current Limitations Observed
+
 1. **ASCII-only fuzzy matching in `apply_custom_words`** (`src-tauri/src/audio_toolkit/text.rs`):
    - `is_supported_fuzzy_key()` only permits ASCII alphanumeric characters, and Soundex is English-only, so Korean/CJK terms are intentionally skipped by fallback fuzzy matching.
 2. **No "wrong -> correct" replacement mapping**:
@@ -19,9 +20,11 @@
 ## Phased Implementation Roadmap
 
 ### Phase 1 (Step 2): Personal Replacement Dictionary File + Hangul Jamo Fuzzy Matching
+
 **Status:** Completed (2026-12-13)
 
 #### Goals
+
 - Introduce a persistent, portable-aware JSON dictionary file (`<app_data_dir>/dictionary.json`) managed by `DictionaryManager` (`src-tauri/src/managers/dictionary.rs`).
 - Support explicit replacement rules (`wrong -> correct`) with three match modes:
   - `exact`: Boundary-aware exact match (supporting Korean particle suffixes on multi-char Hangul terms and word boundaries on ASCII terms).
@@ -32,6 +35,7 @@
 - Provide Tauri commands (`src-tauri/src/commands/dictionary.rs`) and a UI panel in Advanced Settings (`src/components/settings/CorrectionDictionary.tsx`) to add, toggle, edit, delete, import/export, and open `dictionary.json`.
 
 #### Key Files (Phase 1)
+
 - `src-tauri/src/audio_toolkit/jamo.rs` (new): Hangul Jamo decomposition, phonetic distance, particle-preserving replacement.
 - `src-tauri/src/managers/dictionary.rs` (new): `DictionaryManager`, `CorrectionEntry`, `MatchMode`, `EntrySource`, persistence, rule evaluation, `hit_count` tracking.
 - `src-tauri/src/commands/dictionary.rs` (new): Specta-typed Tauri commands for CRUD, import/export, and opening the dictionary file.
@@ -42,15 +46,18 @@
 ---
 
 ### Phase 2 (Step 3): Feedback Loop — Inline History Editing & Auto Rule Extraction
+
 **Status:** Completed (2026-12-13)
 
 #### Goals
+
 - Allow users to edit transcribed/post-processed text directly inside `HistorySettings.tsx`.
 - Preserve the original STT output (`original_transcription_text`) alongside user-edited text in `history.db` (`HistoryManager`).
 - Compute token-level diffs between the original and edited text to propose `(wrong -> correct)` candidate pairs immediately on save, allowing 1-click addition to `DictionaryManager` (`source: "history_edit"`).
 - Optionally support a quick "Correct last transcription & learn" workflow from the tray or shortcut.
 
 #### Planned Key Changes (Phase 2)
+
 - `src-tauri/src/managers/history.rs`: Schema migration for `original_transcription_text` / `edited_at`; `update_entry_text` method.
 - `src-tauri/src/managers/dictionary.rs`: Token diff helper (`extract_correction_candidates`) + batch/upsert support with occurrence counting (`auto_learned`).
 - `src-tauri/src/commands/history.rs`: Command to save edited text and return extracted candidate rules.
@@ -59,13 +66,16 @@
 ---
 
 ### Phase 3 (Step 4): Dynamic Glossary Injection (Local RAG) + Digital Self Integration
+
 **Status:** Completed (2026-12-13)
 
 #### Goals
+
 - Avoid stuffing an entire large dictionary into every LLM post-process prompt by dynamically selecting only the top-K relevant glossary/correction entries for the current transcript.
 - Leverage `DigitalSelfManager` (`persona.md`, `search_memories`, and `current_active_app_name()`) as optional context in `post_process_transcription` (`src-tauri/src/actions.rs`) so LLM post-processing and translation respect the user's domain terms, project names, colleagues, and active application context.
 
 #### Planned Key Changes (Phase 3)
+
 - `src-tauri/src/managers/dictionary.rs`: `relevant_entries_for_text(text, limit)` using Jamo/token similarity + `hit_count`.
 - `src-tauri/src/settings.rs`: Settings toggles for `post_process_inject_dictionary`, `post_process_inject_digital_self`, and context limits.
 - `src-tauri/src/actions.rs`: Inject matched dictionary entries, active app name, and `DigitalSelfManager` context into `build_system_prompt` / legacy prompt pipeline.
@@ -74,6 +84,7 @@
 ---
 
 ## Progress Log
+
 - **2026-12-13**: Initial plan created in `docs/personal-dictionary-and-adaptive-correction-plan.md`.
 - **2026-12-13**: Completed Phase 1 (Step 2):
   - Added Hangul Jamo decomposition, weighted phonetic distance, Korean particle splitting, and segmented exact/fuzzy replacement in `src-tauri/src/audio_toolkit/jamo.rs`.

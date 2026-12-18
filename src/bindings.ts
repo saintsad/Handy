@@ -344,17 +344,17 @@ async fetchPostProcessModels(providerId: string) : Promise<Result<string[], stri
     else return { status: "error", error: e  as any };
 }
 },
-async addPostProcessPrompt(name: string, prompt: string, voiceTriggers: string[] | null, useLlm: boolean | null, outputTarget: PostProcessOutputTarget | null, outputFilePath: string | null, appendLineTemplate: string | null) : Promise<Result<LLMPrompt, string>> {
+async addPostProcessPrompt(name: string, prompt: string, voiceTriggers: string[] | null, useLlm: boolean | null, outputTarget: PostProcessOutputTarget | null, outputFilePath: string | null, appendLineTemplate: string | null, appUrlTemplate: string | null) : Promise<Result<LLMPrompt, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("add_post_process_prompt", { name, prompt, voiceTriggers, useLlm, outputTarget, outputFilePath, appendLineTemplate }) };
+    return { status: "ok", data: await TAURI_INVOKE("add_post_process_prompt", { name, prompt, voiceTriggers, useLlm, outputTarget, outputFilePath, appendLineTemplate, appUrlTemplate }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
 },
-async updatePostProcessPrompt(id: string, name: string, prompt: string, voiceTriggers: string[] | null, useLlm: boolean | null, outputTarget: PostProcessOutputTarget | null, outputFilePath: string | null, appendLineTemplate: string | null) : Promise<Result<null, string>> {
+async updatePostProcessPrompt(id: string, name: string, prompt: string, voiceTriggers: string[] | null, useLlm: boolean | null, outputTarget: PostProcessOutputTarget | null, outputFilePath: string | null, appendLineTemplate: string | null, appUrlTemplate: string | null) : Promise<Result<null, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("update_post_process_prompt", { id, name, prompt, voiceTriggers, useLlm, outputTarget, outputFilePath, appendLineTemplate }) };
+    return { status: "ok", data: await TAURI_INVOKE("update_post_process_prompt", { id, name, prompt, voiceTriggers, useLlm, outputTarget, outputFilePath, appendLineTemplate, appUrlTemplate }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1704,7 +1704,7 @@ export type KeyboardImplementation = "tauri" | "handy_keys" |
  * (e.g. from a Wayland compositor keybinding).
  */
 "none"
-export type LLMPrompt = { id: string; name: string; prompt: string; voice_triggers?: string[]; use_llm?: boolean; output_target?: PostProcessOutputTarget; output_file_path?: string; append_line_template?: string }
+export type LLMPrompt = { id: string; name: string; prompt: string; voice_triggers?: string[]; use_llm?: boolean; output_target?: PostProcessOutputTarget; output_file_path?: string; append_line_template?: string; app_url_template?: string }
 /**
  * When Handy's spoken-language detector picks the language for Auto.
  */
@@ -1805,7 +1805,7 @@ detail: string | null }
 /**
  * The frontend maps each code to its text in `src/lib/notices.ts`.
  */
-export type NoticeCode = "TranscriptionFailed" | "PasteFailed" | "PasteBlockedElevated" | "NoMicrophone" | "MicrophoneSilent" | "MicPermissionDenied" | "RecordingFailed" | "ModelLoadFailed" | "NoModelSelected" | "PostProcessFailed" | "FileTranscriptionFailed" | "FilePostProcessFailed" | "FileAppendFailed"
+export type NoticeCode = "TranscriptionFailed" | "PasteFailed" | "PasteBlockedElevated" | "NoMicrophone" | "MicrophoneSilent" | "MicPermissionDenied" | "RecordingFailed" | "ModelLoadFailed" | "NoModelSelected" | "PostProcessFailed" | "FileTranscriptionFailed" | "FilePostProcessFailed" | "FileAppendFailed" | "AppActionFailed"
 export type NoticeLevel = 
 /**
  * Nothing came out, or Handy can't do its job.
@@ -1854,7 +1854,7 @@ export type PostProcessApiFormat =
  * Anthropic Messages (`/messages`)
  */
 "anthropic"
-export type PostProcessOutputTarget = "paste" | "append_file"
+export type PostProcessOutputTarget = "paste" | "append_file" | "app_scheme"
 export type PostProcessProvider = { id: string; label: string; base_url: string; allow_base_url_edit?: boolean; models_endpoint?: string | null; supports_structured_output?: boolean; api_format?: PostProcessApiFormat }
 /**
  * Recording phase events for windows that follow along (onboarding's Try it).

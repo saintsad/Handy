@@ -98,7 +98,7 @@ detects hotkeys but cannot block them.
 
 The setup above is fine for a development machine. When distributing an app,
 don't ask users to join the `input` group — ship a udev **`uaccess`** rule
-instead. systemd-logind then grants access to the *active seat user* (whoever
+instead. systemd-logind then grants access to the _active seat user_ (whoever
 is physically logged in) through device ACLs: it takes effect immediately with
 no logout, works the same on X11, Wayland, and the console, and unlike group
 membership it does not extend to SSH sessions. One rule file covers both
@@ -143,13 +143,13 @@ GlobalShortcuts portal, which handy-keys does not currently implement.
 
 ## Modifiers
 
-| Modifier | Aliases |
-|----------|---------|
-| `CMD` | `command`, `meta`, `super`, `win` |
-| `CTRL` | `control` |
-| `OPT` | `option`, `alt` |
-| `SHIFT` | |
-| `FN` | `function` (macOS only) |
+| Modifier | Aliases                           |
+| -------- | --------------------------------- |
+| `CMD`    | `command`, `meta`, `super`, `win` |
+| `CTRL`   | `control`                         |
+| `OPT`    | `option`, `alt`                   |
+| `SHIFT`  |                                   |
+| `FN`     | `function` (macOS only)           |
 
 ## Recording Hotkeys
 

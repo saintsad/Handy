@@ -199,6 +199,7 @@ export function defaultVoiceTriggerConfig(): VoiceTriggerConfig {
   return {
     version: 1,
     updated_at: Math.floor(Date.now() / 1000),
+    configured: false,
     enabled: true,
     wake_words: ["자비스", "Jarvis"],
     rules: [
@@ -209,7 +210,9 @@ export function defaultVoiceTriggerConfig(): VoiceTriggerConfig {
         voice_triggers: ["인박스", "인박스로 저장", "생각 저장"],
         use_llm: false,
         output_target: "append_file",
+        output_file_path: "01_Inbox.md",
         append_line_template: DEFAULT_APPEND_LINE_TEMPLATE,
+        app_url_template: "",
       },
       {
         id: "default_improve_transcriptions",
@@ -219,15 +222,22 @@ export function defaultVoiceTriggerConfig(): VoiceTriggerConfig {
         voice_triggers: ["다듬어줘", "정리해줘"],
         use_llm: true,
         output_target: "paste",
+        output_file_path: "",
         append_line_template: DEFAULT_APPEND_LINE_TEMPLATE,
+        app_url_template: "",
       },
     ],
   };
 }
 
-function normalizeVoiceTriggerRule(raw: Partial<VoiceTriggerRule>, idx: number): VoiceTriggerRule {
+function normalizeVoiceTriggerRule(
+  raw: Partial<VoiceTriggerRule>,
+  idx: number,
+): VoiceTriggerRule {
   const outputTarget: PostProcessOutputTarget =
-    raw.output_target === "append_file" ? "append_file" : "paste";
+    raw.output_target === "append_file" || raw.output_target === "app_scheme"
+      ? raw.output_target
+      : "paste";
   return {
     id:
       typeof raw.id === "string" && raw.id.trim()
@@ -241,11 +251,19 @@ function normalizeVoiceTriggerRule(raw: Partial<VoiceTriggerRule>, idx: number):
     voice_triggers: normalizePhraseList(raw.voice_triggers),
     use_llm: typeof raw.use_llm === "boolean" ? raw.use_llm : true,
     output_target: outputTarget,
+    output_file_path:
+      typeof raw.output_file_path === "string"
+        ? raw.output_file_path.trim()
+        : "",
     append_line_template:
       typeof raw.append_line_template === "string" &&
       raw.append_line_template.trim()
         ? raw.append_line_template
         : DEFAULT_APPEND_LINE_TEMPLATE,
+    app_url_template:
+      typeof raw.app_url_template === "string"
+        ? raw.app_url_template.trim()
+        : "",
   };
 }
 
@@ -1719,8 +1737,11 @@ export class DigitalSelfStore {
           typeof parsed.updated_at === "number"
             ? parsed.updated_at
             : Math.floor(Date.now() / 1000),
+        configured: true,
         enabled:
-          typeof parsed.enabled === "boolean" ? parsed.enabled : fallback.enabled,
+          typeof parsed.enabled === "boolean"
+            ? parsed.enabled
+            : fallback.enabled,
         wake_words: wakeWords,
         rules,
       };
@@ -1736,6 +1757,7 @@ export class DigitalSelfStore {
     const next: VoiceTriggerConfig = {
       version: current.version,
       updated_at: Math.floor(Date.now() / 1000),
+      configured: true,
       enabled:
         typeof patch.enabled === "boolean" ? patch.enabled : current.enabled,
       wake_words: Array.isArray(patch.wake_words)

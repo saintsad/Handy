@@ -12,6 +12,7 @@ services:
       HOST: 0.0.0.0
       PORT: 8790
       TZ: Asia/Seoul
+      OBSIDIAN_VAULT_ROOT: ${OBSIDIAN_VAULT_ROOT:-/vault}
       OBSIDIAN_INBOX_PATH: ${OBSIDIAN_INBOX_PATH:-/vault/01_Inbox.md}
     volumes:
       - ./data:/data

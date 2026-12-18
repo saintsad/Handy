@@ -183,12 +183,38 @@ export function renderWebConsoleHtml(
       .cand-inputs { grid-template-columns: 1fr; }
     }
     .scroll-box {
-      max-height: 320px;
+      max-height: 420px;
       overflow-y: auto;
       display: flex;
       flex-direction: column;
       gap: 8px;
     }
+    .tab-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 14px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    .tab-btn {
+      background: var(--panel);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 8px 14px;
+      font-weight: 600;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .tab-btn:hover { color: var(--text); border-color: var(--accent); }
+    .tab-btn.active {
+      background: var(--accent);
+      color: #07111f;
+      border-color: var(--accent);
+    }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
     .status { font-size: 12px; color: var(--muted); min-height: 18px; }
     code { background: var(--panel-2); padding: 2px 6px; border-radius: 5px; font-size: 12px; }
     .progress-panel {
@@ -280,7 +306,15 @@ export function renderWebConsoleHtml(
       </div>
     </div>
 
-    <div class="grid">
+    <nav class="tab-bar" role="tablist">
+      <button type="button" class="tab-btn active" data-tab="capture" onclick="switchTab('capture')">🎙️ 수집 · 자비스</button>
+      <button type="button" class="tab-btn" data-tab="triggers" onclick="switchTab('triggers')">⚡ 음성 트리거 · 인박스</button>
+      <button type="button" class="tab-btn" data-tab="dictionary" onclick="switchTab('dictionary')">📖 교정 사전 · 검수</button>
+      <button type="button" class="tab-btn" data-tab="persona" onclick="switchTab('persona')">🧠 페르소나 · 연동</button>
+    </nav>
+
+    <div class="tab-panel active" id="panel-capture">
+      <div class="grid">
       <div class="card">
         <h2>
           <span>1. 생각 / 음성 입력 수집 (Capture)</span>
@@ -336,9 +370,11 @@ export function renderWebConsoleHtml(
           내 질문도 디지털 자아 기록에 함께 저장 (Closed Loop)
         </label>
       </div>
+      </div>
     </div>
 
-    <div class="card" style="margin-top: 16px;">
+    <div class="tab-panel" id="panel-dictionary">
+      <div class="card">
       <h2>
         <span>3. 오탈자 AI 검수 대기열 & 통합 교정 사전 (Safe Human-in-the-Loop)</span>
         <span class="status" id="dictStatus"></span>
@@ -390,29 +426,36 @@ export function renderWebConsoleHtml(
           <div class="scroll-box" id="dictList"></div>
         </div>
       </div>
-    </div>
-
-    <div class="card" style="margin-top: 16px;">
-      <h2>
-        <span>4. Living Persona (persona.md)</span>
-        <button class="secondary" onclick="savePersona()">Persona 직접 저장</button>
-      </h2>
-      <textarea id="personaEditor" style="min-height: 220px; font-family: ui-monospace, monospace;"></textarea>
-      <div class="row" style="justify-content: space-between;">
-        <div class="sub">
-          안드로이드 연동 엔드포인트:
-          <code>${primaryLanUrl || "http://<맥IP>:8790"}</code>
-          · <code>POST /api/v1/logs/batch</code> · <code>POST /api/v1/chat</code>
-        </div>
-        ${
-          hasApk
-            ? `<a href="/download/android.apk" download="handy-digital-self.apk" style="text-decoration:none;"><button class="green" type="button">📱 Android APK 바로 다운로드</button></a>`
-            : `<span class="sub">Android APK 미빌드</span>`
-        }
       </div>
     </div>
 
-    <div class="card" style="margin-top: 16px;">
+    <div class="tab-panel" id="panel-persona">
+      <div class="card">
+        <h2>
+          <span>4. Living Persona (persona.md)</span>
+          <div class="row">
+            <span class="status" id="personaStatus"></span>
+            <button class="secondary" onclick="savePersona()">Persona 직접 저장</button>
+          </div>
+        </h2>
+        <textarea id="personaEditor" style="min-height: 300px; font-family: ui-monospace, monospace;"></textarea>
+        <div class="row" style="justify-content: space-between;">
+          <div class="sub">
+            안드로이드 연동 엔드포인트:
+            <code>${primaryLanUrl || "http://<맥IP>:8790"}</code>
+            · <code>POST /api/v1/logs/batch</code> · <code>POST /api/v1/chat</code>
+          </div>
+          ${
+            hasApk
+              ? `<a href="/download/android.apk" download="handy-digital-self.apk" style="text-decoration:none;"><button class="green" type="button">📱 Android APK 바로 다운로드</button></a>`
+              : `<span class="sub">Android APK 미빌드</span>`
+          }
+        </div>
+      </div>
+    </div>
+
+    <div class="tab-panel" id="panel-triggers">
+      <div class="card">
       <h2>
         <span>5. 통합 음성 트리거 &amp; 옵시디언 인박스 (PC + Android 공통)</span>
         <span class="badge" id="inboxBadge">인박스 미설정</span>
@@ -426,24 +469,42 @@ export function renderWebConsoleHtml(
           <span>음성 트리거 활성화</span>
         </label>
         <input id="vtWakeWords" placeholder="호출어 (예: 자비스, Jarvis)" style="flex: 1;" />
-        <button type="button" onclick="saveVoiceTriggerConfig()">규칙 저장</button>
+        <button type="button" onclick="saveVoiceTriggerConfig()">전체 설정 저장</button>
         <span class="status" id="vtStatus"></span>
       </div>
+      <div id="vtEditBanner" class="sub" style="display: none; color: #93c5fd; font-weight: 600;"></div>
       <div class="row">
-        <input id="vtRuleName" placeholder="규칙 이름 (예: 영어 번역)" style="width: 150px;" />
-        <input id="vtRuleTriggers" placeholder="트리거 키워드 (쉼표 구분: 영어로, 영작)" style="flex: 1;" />
-        <select id="vtRuleTarget" style="width: 150px;">
-          <option value="paste">커서 붙여넣기</option>
-          <option value="append_file">인박스 파일 저장</option>
+        <input id="vtRuleName" placeholder="규칙 이름 (예: 회의록 저장)" style="width: 150px;" />
+        <input id="vtRuleTriggers" placeholder="트리거 키워드 (쉼표 구분: 회의록, 회의 메모)" style="flex: 1;" />
+        <select id="vtRuleTarget" style="width: 170px;" onchange="updateVtRuleTargetFields()">
+          <option value="paste">글자 출력 (커서 입력)</option>
+          <option value="append_file">파일 출력 (지정 파일)</option>
+          <option value="app_scheme">앱 출력 (스킴 / 웹훅)</option>
         </select>
         <label class="row" style="font-size: 12px; cursor: pointer;">
-          <input type="checkbox" id="vtRuleUseLlm" style="width: auto;" checked />
+          <input type="checkbox" id="vtRuleUseLlm" style="width: auto;" checked onchange="updateVtRuleTargetFields()" />
           <span>LLM 사용</span>
         </label>
-        <button type="button" class="secondary" onclick="addVoiceTriggerRule()">규칙 추가</button>
+        <button type="button" id="vtSubmitRuleBtn" class="secondary" onclick="submitVoiceTriggerRule()">규칙 추가</button>
+        <button type="button" id="vtCancelEditBtn" class="secondary" style="display: none;" onclick="cancelEditVoiceTriggerRule()">취소</button>
       </div>
-      <textarea id="vtRulePrompt" placeholder="LLM 프롬프트 (LLM 사용 시, \${output} 변수 사용 가능)" style="min-height: 64px;"></textarea>
+      <div class="row" id="vtRuleFileRow" style="display: none;">
+        <select id="vtVaultFileSelect" style="width: 240px;" onchange="applyVaultFileSelection()">
+          <option value="">기존 Vault 파일 선택...</option>
+        </select>
+        <input id="vtRuleFilePath" list="vtVaultFileOptions" placeholder="상대 경로 (예: 01_Inbox.md, Daily/{{YYYY-MM-DD}}.md)" style="flex: 1;" />
+        <datalist id="vtVaultFileOptions"></datalist>
+        <button type="button" class="secondary" onclick="refreshVaultFiles()" style="padding: 8px 10px; font-size: 12px;">목록 갱신</button>
+      </div>
+      <div class="row" id="vtRuleLineRow" style="display: none;">
+        <input id="vtRuleLineTemplate" placeholder="줄 서식 (기본: - {{YYYY-MM-DD HH:mm}} {{text}})" style="flex: 1;" />
+      </div>
+      <div class="row" id="vtRuleAppRow" style="display: none;">
+        <input id="vtRuleAppUrl" placeholder="URL 스킴 또는 웹훅 (예: things:///add?title={{text}}, https://...)" style="flex: 1;" />
+      </div>
+      <textarea id="vtRulePrompt" placeholder="LLM 프롬프트 (LLM 사용 시, \${output} 변수 사용 가능)" style="min-height: 84px;"></textarea>
       <div class="scroll-box" id="vtRuleList"></div>
+      </div>
     </div>
   </div>
 
@@ -473,11 +534,57 @@ export function renderWebConsoleHtml(
 
     let cachedDictEntries = [];
     let cachedCandidates = [];
+    let cachedVaultFiles = [];
     let cachedVoiceTriggerConfig = { enabled: true, wake_words: ["자비스", "Jarvis"], rules: [] };
+    let editingVoiceRuleIndex = -1;
+
+    async function refreshVaultFiles() {
+      try {
+        const res = await api("/api/v1/vault-files");
+        cachedVaultFiles = Array.isArray(res.files) ? res.files : [];
+        renderVaultFileOptions();
+      } catch {
+        // Ignore if vault files endpoint is unavailable
+      }
+    }
+
+    function renderVaultFileOptions() {
+      const sel = document.getElementById("vtVaultFileSelect");
+      const dl = document.getElementById("vtVaultFileOptions");
+      const curPath = (document.getElementById("vtRuleFilePath")?.value || "").trim();
+      if (sel) {
+        sel.innerHTML = '<option value="">기존 Vault 파일 선택 (' + cachedVaultFiles.length + '개)...</option>';
+        cachedVaultFiles.forEach((f) => {
+          const opt = document.createElement("option");
+          opt.value = f;
+          opt.textContent = f;
+          sel.appendChild(opt);
+        });
+        if (curPath && cachedVaultFiles.includes(curPath)) {
+          sel.value = curPath;
+        }
+      }
+      if (dl) {
+        dl.innerHTML = "";
+        cachedVaultFiles.forEach((f) => {
+          const opt = document.createElement("option");
+          opt.value = f;
+          dl.appendChild(opt);
+        });
+      }
+    }
+
+    function applyVaultFileSelection() {
+      const sel = document.getElementById("vtVaultFileSelect");
+      const inp = document.getElementById("vtRuleFilePath");
+      if (sel && inp && sel.value) {
+        inp.value = sel.value;
+      }
+    }
 
     async function refreshAll() {
       try {
-        const [health, snapshot, logs, candRes, dictRes, spellCfg, vtCfg] = await Promise.all([
+        const [health, snapshot, logs, candRes, dictRes, spellCfg, vtCfg, vaultRes] = await Promise.all([
           api("/health"),
           api("/api/v1/snapshot"),
           api("/api/v1/logs?limit=25"),
@@ -485,6 +592,7 @@ export function renderWebConsoleHtml(
           api("/api/v1/dictionary"),
           api("/api/v1/spellcheck-settings"),
           api("/api/v1/voice-triggers"),
+          api("/api/v1/vault-files").catch(() => ({ files: [] })),
         ]);
         document.getElementById("llmBadge").textContent =
           "LLM: " + health.llm_provider + (health.llm_configured ? " (ready)" : " (offline fallback)");
@@ -530,8 +638,10 @@ export function renderWebConsoleHtml(
         cachedCandidates = candRes.candidates || [];
         cachedDictEntries = dictRes.entries || [];
         cachedVoiceTriggerConfig = vtCfg || cachedVoiceTriggerConfig;
+        cachedVaultFiles = Array.isArray(vaultRes?.files) ? vaultRes.files : [];
         renderCandidates();
         renderDictionary();
+        renderVaultFileOptions();
         renderVoiceTriggers();
       } catch (err) {
         document.getElementById("captureStatus").textContent = "오류: " + err.message;
@@ -555,7 +665,23 @@ export function renderWebConsoleHtml(
         div.style.justifyContent = "space-between";
         div.style.alignItems = "center";
         div.style.gap = "8px";
-        const targetLabel = r.output_target === "append_file" ? "인박스 저장" : "커서 붙여넣기";
+        const targetLabel =
+          r.output_target === "append_file"
+            ? "파일 출력"
+            : r.output_target === "app_scheme"
+              ? "앱 출력"
+              : "글자 출력";
+        const targetDetail =
+          r.output_target === "append_file"
+            ? " · 파일: " + escapeHtml(r.output_file_path || "01_Inbox.md (기본 인박스)")
+            : r.output_target === "app_scheme"
+              ? " · URL: " + escapeHtml(r.app_url_template || "-")
+              : "";
+        const promptPreview = r.use_llm && r.prompt
+          ? '<div class="sub" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">프롬프트: ' +
+            escapeHtml(r.prompt.replace(/\s+/g, " ").slice(0, 120)) +
+            "</div>"
+          : "";
         const llmLabel = r.use_llm ? "LLM 사용" : "원문 통과";
         div.innerHTML =
           '<div style="min-width:0;flex:1;">' +
@@ -564,14 +690,75 @@ export function renderWebConsoleHtml(
           '<span class="badge">' + llmLabel + "</span></div>" +
           '<div class="sub" style="font-size:11.5px;">트리거: ' +
           escapeHtml((r.voice_triggers || []).join(", ") || "-") +
-          "</div></div>" +
-          '<button type="button" class="secondary vt-del-btn" style="padding:4px 8px;font-size:11.5px;">삭제</button>';
+          targetDetail +
+          "</div>" +
+          promptPreview +
+          "</div>" +
+          '<div style="display:flex;gap:4px;flex-shrink:0;">' +
+          '<button type="button" class="secondary vt-up-btn" style="padding:4px 7px;font-size:11.5px;" title="위로">↑</button>' +
+          '<button type="button" class="secondary vt-edit-btn" style="padding:4px 8px;font-size:11.5px;">수정</button>' +
+          '<button type="button" class="secondary vt-del-btn" style="padding:4px 8px;font-size:11.5px;">삭제</button>' +
+          "</div>";
+        const upBtn = div.querySelector(".vt-up-btn");
+        upBtn.disabled = idx === 0;
+        upBtn.onclick = async () => {
+          if (idx === 0) return;
+          const next = [...rules];
+          const tmp = next[idx - 1];
+          next[idx - 1] = next[idx];
+          next[idx] = tmp;
+          cachedVoiceTriggerConfig.rules = next;
+          if (editingVoiceRuleIndex === idx) editingVoiceRuleIndex = idx - 1;
+          else if (editingVoiceRuleIndex === idx - 1) editingVoiceRuleIndex = idx;
+          await saveVoiceTriggerConfig();
+        };
+        div.querySelector(".vt-edit-btn").onclick = () => startEditVoiceTriggerRule(idx);
         div.querySelector(".vt-del-btn").onclick = async () => {
+          if (editingVoiceRuleIndex === idx) cancelEditVoiceTriggerRule();
+          else if (editingVoiceRuleIndex > idx) editingVoiceRuleIndex -= 1;
           cachedVoiceTriggerConfig.rules = rules.filter((_, i) => i !== idx);
           await saveVoiceTriggerConfig();
         };
         box.appendChild(div);
       });
+    }
+
+    function startEditVoiceTriggerRule(idx) {
+      const rules = cachedVoiceTriggerConfig.rules || [];
+      const r = rules[idx];
+      if (!r) return;
+      editingVoiceRuleIndex = idx;
+      document.getElementById("vtRuleName").value = r.name || "";
+      document.getElementById("vtRuleTriggers").value = (r.voice_triggers || []).join(", ");
+      document.getElementById("vtRuleTarget").value = r.output_target || "paste";
+      document.getElementById("vtRuleUseLlm").checked = r.use_llm !== false;
+      document.getElementById("vtRuleFilePath").value = r.output_file_path || "";
+      document.getElementById("vtRuleLineTemplate").value = r.append_line_template || "- {{YYYY-MM-DD HH:mm}} {{text}}";
+      document.getElementById("vtRuleAppUrl").value = r.app_url_template || "";
+      document.getElementById("vtRulePrompt").value = r.prompt || "";
+      document.getElementById("vtSubmitRuleBtn").textContent = "규칙 수정 저장";
+      document.getElementById("vtCancelEditBtn").style.display = "inline-block";
+      const banner = document.getElementById("vtEditBanner");
+      banner.textContent = "편집 중: " + (r.name || r.id) + " (수정 후 '규칙 수정 저장'을 누르세요)";
+      banner.style.display = "block";
+      updateVtRuleTargetFields();
+      document.getElementById("vtRuleName").focus();
+    }
+
+    function cancelEditVoiceTriggerRule() {
+      editingVoiceRuleIndex = -1;
+      document.getElementById("vtRuleName").value = "";
+      document.getElementById("vtRuleTriggers").value = "";
+      document.getElementById("vtRuleTarget").value = "paste";
+      document.getElementById("vtRuleUseLlm").checked = true;
+      document.getElementById("vtRuleFilePath").value = "";
+      document.getElementById("vtRuleLineTemplate").value = "";
+      document.getElementById("vtRuleAppUrl").value = "";
+      document.getElementById("vtRulePrompt").value = "";
+      document.getElementById("vtSubmitRuleBtn").textContent = "규칙 추가";
+      document.getElementById("vtCancelEditBtn").style.display = "none";
+      document.getElementById("vtEditBanner").style.display = "none";
+      updateVtRuleTargetFields();
     }
 
     async function saveVoiceTriggerConfig() {
@@ -596,7 +783,17 @@ export function renderWebConsoleHtml(
       }
     }
 
-    async function addVoiceTriggerRule() {
+    function updateVtRuleTargetFields() {
+      const target = document.getElementById("vtRuleTarget").value;
+      const useLlm = document.getElementById("vtRuleUseLlm").checked;
+      document.getElementById("vtRuleFileRow").style.display = target === "append_file" ? "flex" : "none";
+      document.getElementById("vtRuleLineRow").style.display = target === "append_file" ? "flex" : "none";
+      document.getElementById("vtRuleAppRow").style.display = target === "app_scheme" ? "flex" : "none";
+      document.getElementById("vtRulePrompt").style.opacity = useLlm ? "1" : "0.55";
+      renderVaultFileOptions();
+    }
+
+    async function submitVoiceTriggerRule() {
       const name = document.getElementById("vtRuleName").value.trim();
       const triggers = document.getElementById("vtRuleTriggers").value
         .split(",")
@@ -605,25 +802,49 @@ export function renderWebConsoleHtml(
       const output_target = document.getElementById("vtRuleTarget").value;
       const use_llm = document.getElementById("vtRuleUseLlm").checked;
       const prompt = document.getElementById("vtRulePrompt").value.trim();
+      const output_file_path = document.getElementById("vtRuleFilePath").value.trim();
+      const append_line_template = document.getElementById("vtRuleLineTemplate").value.trim() || "- {{YYYY-MM-DD HH:mm}} {{text}}";
+      const app_url_template = document.getElementById("vtRuleAppUrl").value.trim();
       if (!name || !triggers.length) {
         document.getElementById("vtStatus").textContent = "규칙 이름과 트리거를 입력하세요.";
         return;
       }
-      cachedVoiceTriggerConfig.rules = [
-        ...(cachedVoiceTriggerConfig.rules || []),
-        {
+      if (use_llm && !prompt) {
+        document.getElementById("vtStatus").textContent = "LLM 사용 시 프롬프트를 입력하세요.";
+        return;
+      }
+      if (output_target === "app_scheme" && !app_url_template) {
+        document.getElementById("vtStatus").textContent = "앱 출력 URL 스킴 또는 웹훅 주소를 입력하세요.";
+        return;
+      }
+      const rules = [...(cachedVoiceTriggerConfig.rules || [])];
+      if (editingVoiceRuleIndex >= 0 && editingVoiceRuleIndex < rules.length) {
+        rules[editingVoiceRuleIndex] = {
+          ...rules[editingVoiceRuleIndex],
+          name,
+          voice_triggers: triggers,
+          use_llm,
+          prompt,
+          output_target,
+          output_file_path,
+          append_line_template,
+          app_url_template,
+        };
+      } else {
+        rules.push({
           id: "rule_" + Date.now(),
           name,
           voice_triggers: triggers,
           use_llm,
           prompt,
           output_target,
-          append_line_template: "- {{YYYY-MM-DD HH:mm}} {{text}}",
-        },
-      ];
-      document.getElementById("vtRuleName").value = "";
-      document.getElementById("vtRuleTriggers").value = "";
-      document.getElementById("vtRulePrompt").value = "";
+          output_file_path,
+          append_line_template,
+          app_url_template,
+        });
+      }
+      cachedVoiceTriggerConfig.rules = rules;
+      cancelEditVoiceTriggerRule();
       await saveVoiceTriggerConfig();
     }
 
@@ -1023,11 +1244,45 @@ export function renderWebConsoleHtml(
 
     async function savePersona() {
       const md = document.getElementById("personaEditor").value;
+      const st = document.getElementById("personaStatus");
+      if (st) st.textContent = "저장 중...";
       await api("/api/v1/profile", {
         method: "PUT",
         body: JSON.stringify({ persona_markdown: md }),
       });
-      document.getElementById("captureStatus").textContent = "persona.md 저장 완료";
+      if (st) st.textContent = "persona.md 저장 완료";
+      const capSt = document.getElementById("captureStatus");
+      if (capSt) capSt.textContent = "persona.md 저장 완료";
+    }
+
+    function switchTab(tabId) {
+      const valid = ["capture", "triggers", "dictionary", "persona"];
+      const target = valid.includes(tabId) ? tabId : "capture";
+      document.querySelectorAll(".tab-btn").forEach((btn) => {
+        btn.classList.toggle("active", btn.getAttribute("data-tab") === target);
+      });
+      document.querySelectorAll(".tab-panel").forEach((panel) => {
+        panel.classList.toggle("active", panel.id === "panel-" + target);
+      });
+      try {
+        localStorage.setItem("ds_console_tab", target);
+      } catch {}
+    }
+
+    function initConsoleTab() {
+      let initial = "capture";
+      const hash = (window.location.hash || "").replace(/^#/, "");
+      if (["capture", "triggers", "dictionary", "persona"].includes(hash)) {
+        initial = hash;
+      } else {
+        try {
+          const saved = localStorage.getItem("ds_console_tab");
+          if (saved && ["capture", "triggers", "dictionary", "persona"].includes(saved)) {
+            initial = saved;
+          }
+        } catch {}
+      }
+      switchTab(initial);
     }
 
     function toggleVoiceInput() {
@@ -1059,6 +1314,7 @@ export function renderWebConsoleHtml(
       btn.textContent = "⏹️ 녹음 중지";
     }
 
+    initConsoleTab();
     refreshAll();
     connectEvents();
     const tokenEl = document.getElementById("tokenInput");

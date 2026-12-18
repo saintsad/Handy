@@ -156,7 +156,7 @@ export interface ChatResult extends AskResult {
   saved_to_memory: boolean;
 }
 
-export type PostProcessOutputTarget = "paste" | "append_file";
+export type PostProcessOutputTarget = "paste" | "append_file" | "app_scheme";
 
 export interface VoiceTriggerRule {
   id: string;
@@ -165,12 +165,15 @@ export interface VoiceTriggerRule {
   voice_triggers: string[];
   use_llm: boolean;
   output_target: PostProcessOutputTarget;
+  output_file_path?: string;
   append_line_template: string;
+  app_url_template?: string;
 }
 
 export interface VoiceTriggerConfig {
   version: number;
   updated_at: number;
+  configured?: boolean;
   enabled: boolean;
   wake_words: string[];
   rules: VoiceTriggerRule[];
@@ -187,6 +190,7 @@ export interface InboxCaptureInput {
   language?: string | null;
   active_app?: string | null;
   audio_duration_ms?: number;
+  target_path?: string | null;
   line_template?: string | null;
 }
 
@@ -195,7 +199,32 @@ export interface InboxCaptureResult {
   duplicate: boolean;
   appended: boolean;
   file_name: string | null;
+  file_path?: string | null;
   entry_line: string | null;
+  reason?: string;
+}
+
+export interface AppActionInput {
+  event_uuid?: string;
+  device_id?: string;
+  device_name?: string | null;
+  platform?: PlatformKind;
+  timestamp?: number;
+  text: string;
+  raw_text?: string | null;
+  language?: string | null;
+  active_app?: string | null;
+  audio_duration_ms?: number;
+  rule_id?: string | null;
+  url_template?: string | null;
+}
+
+export interface AppActionResult {
+  ok: boolean;
+  duplicate: boolean;
+  executed_by: "server_webhook" | "host_bridge" | "client" | "none";
+  rendered_url: string;
+  status_code?: number;
   reason?: string;
 }
 
@@ -237,8 +266,10 @@ export interface ServerConfig {
   host: string;
   dataDir: string;
   apiToken: string;
+  obsidianVaultRoot: string;
   obsidianInboxPath: string;
   obsidianInboxTemplate: string;
+  hostAppBridgeUrl: string;
   llmProvider: LlmProviderKind;
   llmBaseUrl: string;
   llmApiKey: string;

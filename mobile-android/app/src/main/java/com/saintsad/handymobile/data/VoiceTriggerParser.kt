@@ -10,7 +10,9 @@ data class VoiceTriggerRule(
     val voiceTriggers: List<String>,
     val useLlm: Boolean,
     val outputTarget: String,
-    val appendLineTemplate: String
+    val outputFilePath: String,
+    val appendLineTemplate: String,
+    val appUrlTemplate: String
 )
 
 data class VoiceTriggerConfig(
@@ -49,7 +51,9 @@ object VoiceTriggerParser {
                 voiceTriggers = listOf("인박스", "인박스로 저장", "생각 저장"),
                 useLlm = false,
                 outputTarget = "append_file",
-                appendLineTemplate = DEFAULT_TEMPLATE
+                outputFilePath = "01_Inbox.md",
+                appendLineTemplate = DEFAULT_TEMPLATE,
+                appUrlTemplate = ""
             )
         )
     )
@@ -86,6 +90,11 @@ object VoiceTriggerParser {
                             triggers.add(t)
                         }
                     }
+                    val rawTarget = r.optString("output_target", "paste")
+                    val outputTarget = when (rawTarget) {
+                        "append_file", "app_scheme" -> rawTarget
+                        else -> "paste"
+                    }
                     list.add(
                         VoiceTriggerRule(
                             id = r.optString("id", "rule_$i"),
@@ -93,9 +102,11 @@ object VoiceTriggerParser {
                             prompt = r.optString("prompt", ""),
                             voiceTriggers = triggers,
                             useLlm = r.optBoolean("use_llm", true),
-                            outputTarget = if (r.optString("output_target") == "append_file") "append_file" else "paste",
+                            outputTarget = outputTarget,
+                            outputFilePath = r.optString("output_file_path", "").trim(),
                             appendLineTemplate = r.optString("append_line_template", DEFAULT_TEMPLATE)
-                                .ifBlank { DEFAULT_TEMPLATE }
+                                .ifBlank { DEFAULT_TEMPLATE },
+                            appUrlTemplate = r.optString("app_url_template", "").trim()
                         )
                     )
                 }

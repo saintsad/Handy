@@ -216,6 +216,8 @@ interface PromptEditorFieldsProps {
   setDraftFilePath: (value: string) => void;
   draftLineTemplate: string;
   setDraftLineTemplate: (value: string) => void;
+  draftAppUrl: string;
+  setDraftAppUrl: (value: string) => void;
   onBrowseFile: () => void;
 }
 
@@ -234,6 +236,8 @@ const PromptEditorFields: React.FC<PromptEditorFieldsProps> = ({
   setDraftFilePath,
   draftLineTemplate,
   setDraftLineTemplate,
+  draftAppUrl,
+  setDraftAppUrl,
   onBrowseFile,
 }) => {
   const { t } = useTranslation();
@@ -322,10 +326,18 @@ const PromptEditorFields: React.FC<PromptEditorFieldsProps> = ({
                 "settings.postProcessing.prompts.outputTargetAppendFile",
               ),
             },
+            {
+              value: "app_scheme",
+              label: t("settings.postProcessing.prompts.outputTargetAppScheme"),
+            },
           ]}
           onSelect={(value) =>
             setDraftOutputTarget(
-              value === "append_file" ? "append_file" : "paste",
+              value === "append_file"
+                ? "append_file"
+                : value === "app_scheme"
+                  ? "app_scheme"
+                  : "paste",
             )
           }
         />
@@ -358,6 +370,9 @@ const PromptEditorFields: React.FC<PromptEditorFieldsProps> = ({
                 {t("settings.postProcessing.prompts.browseFile")}
               </Button>
             </div>
+            <p className="text-xs text-ink-3">
+              {t("settings.postProcessing.prompts.outputFilePathHint")}
+            </p>
           </div>
 
           <div className="space-y-1.5 flex flex-col">
@@ -379,6 +394,26 @@ const PromptEditorFields: React.FC<PromptEditorFieldsProps> = ({
           </div>
         </div>
       )}
+
+      {draftOutputTarget === "app_scheme" && (
+        <div className="space-y-2 rounded-md border border-line bg-wash/40 p-3">
+          <label className="text-sm font-semibold">
+            {t("settings.postProcessing.prompts.appUrlTemplateLabel")}
+          </label>
+          <Input
+            type="text"
+            value={draftAppUrl}
+            onChange={(e) => setDraftAppUrl(e.target.value)}
+            placeholder={t(
+              "settings.postProcessing.prompts.appUrlTemplatePlaceholder",
+            )}
+            variant="compact"
+          />
+          <p className="text-xs text-ink-3">
+            {t("settings.postProcessing.prompts.appUrlTemplateHint")}
+          </p>
+        </div>
+      )}
     </>
   );
 };
@@ -398,6 +433,7 @@ const PostProcessingSettingsPromptsComponent: React.FC = () => {
   const [draftLineTemplate, setDraftLineTemplate] = useState(
     DEFAULT_APPEND_TEMPLATE,
   );
+  const [draftAppUrl, setDraftAppUrl] = useState("");
 
   const prompts = getSetting("post_process_prompts") || [];
   const selectedPromptId = getSetting("post_process_selected_prompt_id") || "";
@@ -415,6 +451,7 @@ const PostProcessingSettingsPromptsComponent: React.FC = () => {
       setDraftLineTemplate(
         prompt.append_line_template || DEFAULT_APPEND_TEMPLATE,
       );
+      setDraftAppUrl(prompt.app_url_template ?? "");
     } else {
       setDraftName("");
       setDraftText("");
@@ -423,6 +460,7 @@ const PostProcessingSettingsPromptsComponent: React.FC = () => {
       setDraftOutputTarget("paste");
       setDraftFilePath("");
       setDraftLineTemplate(DEFAULT_APPEND_TEMPLATE);
+      setDraftAppUrl("");
     }
   };
 
@@ -438,6 +476,7 @@ const PostProcessingSettingsPromptsComponent: React.FC = () => {
     selectedPrompt?.output_target,
     selectedPrompt?.output_file_path,
     selectedPrompt?.append_line_template,
+    selectedPrompt?.app_url_template,
     joinCommaList(selectedPrompt?.voice_triggers),
   ]);
 
@@ -470,7 +509,8 @@ const PostProcessingSettingsPromptsComponent: React.FC = () => {
   const isDraftValid =
     draftName.trim().length > 0 &&
     (!draftUseLlm || draftText.trim().length > 0) &&
-    (draftOutputTarget !== "append_file" || draftFilePath.trim().length > 0);
+    (draftOutputTarget !== "append_file" || draftFilePath.trim().length > 0) &&
+    (draftOutputTarget !== "app_scheme" || draftAppUrl.trim().length > 0);
 
   const handleCreatePrompt = async () => {
     if (!isDraftValid) return;
@@ -484,6 +524,7 @@ const PostProcessingSettingsPromptsComponent: React.FC = () => {
         draftOutputTarget,
         draftFilePath.trim(),
         draftLineTemplate.trim() || DEFAULT_APPEND_TEMPLATE,
+        draftAppUrl.trim(),
       );
       if (result.status === "ok") {
         await refreshSettings();
@@ -508,6 +549,7 @@ const PostProcessingSettingsPromptsComponent: React.FC = () => {
         draftOutputTarget,
         draftFilePath.trim(),
         draftLineTemplate.trim() || DEFAULT_APPEND_TEMPLATE,
+        draftAppUrl.trim(),
       );
       await refreshSettings();
     } catch (error) {
@@ -541,6 +583,7 @@ const PostProcessingSettingsPromptsComponent: React.FC = () => {
     setDraftOutputTarget("paste");
     setDraftFilePath("");
     setDraftLineTemplate(DEFAULT_APPEND_TEMPLATE);
+    setDraftAppUrl("");
   };
 
   const hasPrompts = prompts.length > 0;
@@ -554,7 +597,8 @@ const PostProcessingSettingsPromptsComponent: React.FC = () => {
       draftOutputTarget !== (selectedPrompt.output_target ?? "paste") ||
       draftFilePath.trim() !== (selectedPrompt.output_file_path ?? "").trim() ||
       (draftLineTemplate.trim() || DEFAULT_APPEND_TEMPLATE) !==
-        (selectedPrompt.append_line_template || DEFAULT_APPEND_TEMPLATE));
+        (selectedPrompt.append_line_template || DEFAULT_APPEND_TEMPLATE) ||
+      draftAppUrl.trim() !== (selectedPrompt.app_url_template ?? "").trim());
 
   return (
     <SettingContainer
@@ -613,6 +657,8 @@ const PostProcessingSettingsPromptsComponent: React.FC = () => {
               setDraftFilePath={setDraftFilePath}
               draftLineTemplate={draftLineTemplate}
               setDraftLineTemplate={setDraftLineTemplate}
+              draftAppUrl={draftAppUrl}
+              setDraftAppUrl={setDraftAppUrl}
               onBrowseFile={() => void handleBrowseOutputFile()}
             />
 
@@ -664,6 +710,8 @@ const PostProcessingSettingsPromptsComponent: React.FC = () => {
               setDraftFilePath={setDraftFilePath}
               draftLineTemplate={draftLineTemplate}
               setDraftLineTemplate={setDraftLineTemplate}
+              draftAppUrl={draftAppUrl}
+              setDraftAppUrl={setDraftAppUrl}
               onBrowseFile={() => void handleBrowseOutputFile()}
             />
 

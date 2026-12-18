@@ -21,11 +21,12 @@ data class LocalVoiceLog(
     val audioDurationMs: Long,
     val synced: Boolean,
     val inboxPending: Boolean = false,
-    val lineTemplate: String? = null
+    val lineTemplate: String? = null,
+    val targetPath: String? = null
 )
 
 class LocalVoiceDb(context: Context) :
-    SQLiteOpenHelper(context, "handy_mobile_logs.db", null, 2) {
+    SQLiteOpenHelper(context, "handy_mobile_logs.db", null, 3) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -44,7 +45,8 @@ class LocalVoiceDb(context: Context) :
                 audio_duration_ms INTEGER NOT NULL DEFAULT 0,
                 synced INTEGER NOT NULL DEFAULT 0,
                 inbox_pending INTEGER NOT NULL DEFAULT 0,
-                line_template TEXT
+                line_template TEXT,
+                target_path TEXT
             )
             """.trimIndent()
         )
@@ -61,6 +63,11 @@ class LocalVoiceDb(context: Context) :
                 db.execSQL("ALTER TABLE voice_logs ADD COLUMN line_template TEXT")
             }
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_voice_logs_inbox ON voice_logs(inbox_pending, id ASC)")
+        }
+        if (oldVersion < 3) {
+            runCatching {
+                db.execSQL("ALTER TABLE voice_logs ADD COLUMN target_path TEXT")
+            }
         }
     }
 
@@ -94,7 +101,8 @@ class LocalVoiceDb(context: Context) :
         activeApp: String?,
         language: String = "ko",
         audioDurationMs: Long = 0L,
-        lineTemplate: String? = null
+        lineTemplate: String? = null,
+        targetPath: String? = null
     ): LocalVoiceLog? = insertInternal(
         deviceId = deviceId,
         mode = "thought_capture",
@@ -106,7 +114,8 @@ class LocalVoiceDb(context: Context) :
         // `/api/v1/inbox` ingests the voice log AND appends the file atomically.
         synced = true,
         inboxPending = true,
-        lineTemplate = lineTemplate
+        lineTemplate = lineTemplate,
+        targetPath = targetPath
     )
 
     private fun insertInternal(
@@ -119,7 +128,8 @@ class LocalVoiceDb(context: Context) :
         editedText: String?,
         synced: Boolean,
         inboxPending: Boolean,
-        lineTemplate: String?
+        lineTemplate: String?,
+        targetPath: String? = null
     ): LocalVoiceLog? {
         val cleaned = rawText.trim()
         if (cleaned.isEmpty()) return null
@@ -143,6 +153,7 @@ class LocalVoiceDb(context: Context) :
             put("synced", if (synced) 1 else 0)
             put("inbox_pending", if (inboxPending) 1 else 0)
             if (lineTemplate.isNullOrBlank()) putNull("line_template") else put("line_template", lineTemplate)
+            if (targetPath.isNullOrBlank()) putNull("target_path") else put("target_path", targetPath.trim())
         }
 
         val id = writableDatabase.insert("voice_logs", null, values)
@@ -162,7 +173,8 @@ class LocalVoiceDb(context: Context) :
             audioDurationMs = audioDurationMs,
             synced = synced,
             inboxPending = inboxPending,
-            lineTemplate = lineTemplate
+            lineTemplate = lineTemplate,
+            targetPath = targetPath?.trim()?.takeIf { it.isNotEmpty() }
         )
     }
 
@@ -188,7 +200,8 @@ class LocalVoiceDb(context: Context) :
                         audioDurationMs = cursor.getLong(cursor.getColumnIndexOrThrow("audio_duration_ms")),
                         synced = cursor.getInt(cursor.getColumnIndexOrThrow("synced")) == 1,
                         inboxPending = cursor.getInt(cursor.getColumnIndexOrThrow("inbox_pending")) == 1,
-                        lineTemplate = cursor.getString(cursor.getColumnIndexOrThrow("line_template"))
+                        lineTemplate = cursor.getString(cursor.getColumnIndexOrThrow("line_template")),
+                        targetPath = cursor.getString(cursor.getColumnIndexOrThrow("target_path"))
                     )
                 )
             }
@@ -218,7 +231,8 @@ class LocalVoiceDb(context: Context) :
                         audioDurationMs = cursor.getLong(cursor.getColumnIndexOrThrow("audio_duration_ms")),
                         synced = cursor.getInt(cursor.getColumnIndexOrThrow("synced")) == 1,
                         inboxPending = true,
-                        lineTemplate = cursor.getString(cursor.getColumnIndexOrThrow("line_template"))
+                        lineTemplate = cursor.getString(cursor.getColumnIndexOrThrow("line_template")),
+                        targetPath = cursor.getString(cursor.getColumnIndexOrThrow("target_path"))
                     )
                 )
             }

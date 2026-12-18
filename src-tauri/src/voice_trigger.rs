@@ -392,6 +392,7 @@ mod tests {
             output_target: PostProcessOutputTarget::Paste,
             output_file_path: String::new(),
             append_line_template: default_append_line_template(),
+            app_url_template: String::new(),
         }
     }
 

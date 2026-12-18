@@ -62,6 +62,15 @@ data class PostProcessResponse(
     val usedLlm: Boolean
 )
 
+data class AppActionResponse(
+    val ok: Boolean,
+    val duplicate: Boolean,
+    val executedBy: String,
+    val renderedUrl: String,
+    val statusCode: Int,
+    val reason: String?
+)
+
 object DigitalSelfApiClient {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
@@ -341,6 +350,7 @@ object DigitalSelfApiClient {
             put("language", item.language)
             if (!item.activeApp.isNullOrBlank()) put("active_app", item.activeApp)
             put("audio_duration_ms", item.audioDurationMs)
+            if (!item.targetPath.isNullOrBlank()) put("target_path", item.targetPath)
             if (!item.lineTemplate.isNullOrBlank()) put("line_template", item.lineTemplate)
         }.toString().toRequestBody(jsonMedia)
         val obj = executeJson(
@@ -385,6 +395,48 @@ object DigitalSelfApiClient {
         PostProcessResponse(
             processedText = obj.optString("processed_text", text).ifBlank { text },
             usedLlm = obj.optBoolean("used_llm", false)
+        )
+    }
+
+    suspend fun executeAppAction(
+        serverUrl: String,
+        token: String,
+        deviceId: String,
+        text: String,
+        rawText: String?,
+        ruleId: String?,
+        urlTemplate: String?,
+        activeApp: String?,
+        audioDurationMs: Long
+    ): AppActionResponse = withContext(Dispatchers.IO) {
+        val base = normalizeUrl(serverUrl)
+        val payload = JSONObject().apply {
+            put("event_uuid", java.util.UUID.randomUUID().toString())
+            put("device_id", deviceId)
+            put("device_name", android.os.Build.MODEL ?: "Android")
+            put("platform", "android")
+            put("timestamp", System.currentTimeMillis() / 1000L)
+            put("text", text)
+            if (!rawText.isNullOrBlank()) put("raw_text", rawText)
+            if (!ruleId.isNullOrBlank()) put("rule_id", ruleId)
+            if (!urlTemplate.isNullOrBlank()) put("url_template", urlTemplate)
+            if (!activeApp.isNullOrBlank()) put("active_app", activeApp)
+            put("audio_duration_ms", audioDurationMs)
+        }.toString().toRequestBody(jsonMedia)
+        val obj = executeJson(
+            Request.Builder()
+                .url("$base/api/v1/app-action")
+                .withAuth(token)
+                .post(payload)
+                .build()
+        )
+        AppActionResponse(
+            ok = obj.optBoolean("ok", false),
+            duplicate = obj.optBoolean("duplicate", false),
+            executedBy = obj.optString("executed_by", "client"),
+            renderedUrl = obj.optString("rendered_url", ""),
+            statusCode = obj.optInt("status_code", 0),
+            reason = obj.optString("reason", "").takeIf { it.isNotBlank() }
         )
     }
 }
